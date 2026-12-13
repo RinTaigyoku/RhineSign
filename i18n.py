@@ -52,7 +52,6 @@ EN={
 '署名':'Maintainer','服务说明':'Service notes',
 '认证请求发送给 Apple，认证辅助数据来自 ani.iloader.app。不会记录密码、验证码或登录会话。内部签名密钥由 Windows 当前用户加密保存。':'Authentication requests go to Apple; authentication helper data comes from ani.iloader.app. Passwords, codes and login sessions are not recorded. Signing keys are encrypted for the current Windows user.',
 '使用限制':'Limitations',
-'个人账户的有效期、设备与 App 数量由 Apple 限制。签名暂不支持带 App Extension 的 IPA；设备安装不提供绕过签名或开发者模式的功能。':'Apple controls personal-account expiry, device and app limits. Signing IPAs with App Extensions is not supported yet. Installation does not bypass signature checks or Developer Mode.',
 '界面设计':'Design',
 '深色工作区，支持中文和英文。':'A dark workspace with Chinese and English interfaces.',
 'GitHub 项目 ↗':'GitHub project ↗','下载与更新 ↗':'Downloads & updates ↗','许可证':'License','项目主页 ↗':'Project page ↗',
@@ -68,7 +67,7 @@ EN={
 '签名完成':'Signing complete','输出：':'Output: ','iPhone 已确认安装完成':'iPhone confirmed installation complete',
 '任务未完成':'Task incomplete','任务已停止':'Task stopped','任务正在进行，确定取消并退出？':'A task is running. Cancel it and exit?',
 '请填写 Apple ID 和登录密码。':'Enter your Apple ID and password.',
-'UDID 格式无效，请从爱思设备信息中完整复制。':'Invalid UDID. Read the device or paste its complete UDID.',
+'UDID 格式无效，请点击「读取设备」或粘贴完整 UDID。':'Invalid UDID. Click Read device or paste the complete UDID.',
 '请选择一个存在的 IPA 文件。':'Select an existing IPA file.',
 '请先阅读并勾选下方服务与签名说明。':'Read the service notes and select the consent checkbox.',
 'Apple 双重认证':'Apple two-factor authentication',
@@ -101,8 +100,6 @@ EN={
 '所选 iPhone 已断开，请重新连接并刷新设备。':'The selected iPhone disconnected. Reconnect it and refresh.',
 '设备等待超时，请解锁手机并检查 USB 连接。':'Device operation timed out. Unlock the phone and check USB.',
 '安装尚未确认，没有向手机传输 IPA。':'Installation was not confirmed. No IPA was transferred.',
-'这个 IPA 的描述文件不包含所选 iPhone，请为该设备重新签名。':'This provisioning profile does not include the selected iPhone. Sign it for this device.',
-'IPA 描述文件已过期，请重新签名。':'The IPA provisioning profile expired. Sign it again.',
 'IPA 或目标设备信息无效，安装已停止。':'Invalid IPA or device information. Installation stopped.',
 '传输期间 IPA 文件发生变化，请重新选择文件。':'The IPA changed during transfer. Select it again.',
 '设备操作失败。请确认 Apple Mobile Device Service 已安装并运行，解锁并信任电脑；安装失败时也请检查签名、描述文件与设备容量。':'Device operation failed. Check Apple Mobile Device Service, unlock the phone and trust this computer. For installation failures, also check the signature, profile and device storage.',
@@ -113,7 +110,6 @@ EN={
 '内置程序或动态库签名结构、团队或权限格式检查未通过；已停止输出 IPA。':'Executable or nested-library signature, team or permissions failed verification. No completed IPA was produced.',
 '证书替换未获有效确认或选择已失效；未执行该次撤销。':'Certificate replacement was not confirmed or the selection expired. No revocation was performed.',
 'Windows 加密密钥存储失败；未继续申请新的签名资格。':'Windows encrypted key storage failed. A new signing certificate was not requested.',
-'所选 IPA 含应用扩展，需要额外描述文件；此版本暂不支持此包。':'This IPA contains App Extensions requiring separate profiles. Signing this package is not supported yet.',
 'IPA 主程序、包名或归档结构无效，尚未登录 Apple。':'Invalid executable, bundle ID or archive structure. Apple login has not started.',
 '账户没有返回可用开发者团队，请检查 Apple 开发者条款及账户状态。':'No developer team returned. Check the Apple developer agreement and account status.',
 '认证辅助服务连接失败；未将其解释为账号或密码错误。':'Authentication helper service failed. This is not classified as an incorrect Apple ID or password.',
@@ -123,6 +119,67 @@ EN={
 '当前步骤失败；可能涉及输入、网络、服务或文件。未输出原始认证响应，以免泄露会话。':'This step failed. Check the input, network, service or file. Raw authentication responses are hidden to protect the session.',
 '签名引擎异常退出；未打印内部认证响应。':'The signing engine exited unexpectedly. Internal authentication responses were not printed.'
 }
+# Desktop network settings (direct Apple auth bypasses local HTTP proxies that reset GrandSlam connections).
+EN.update({
+    '网络设置': 'Network settings',
+    'Apple 认证与开发服务直连（绕过本机系统代理）': 'Connect directly to Apple auth & developer services (bypass system proxy)',
+    '开启系统代理（如 Clash）时建议保持勾选，可避免 Apple 认证请求被代理中断；若当前网络必须通过代理访问 Apple，可取消勾选。': 'Keep enabled when using a local proxy (e.g. Clash) to avoid interrupted Apple auth requests; uncheck if your network requires a proxy to reach Apple.',
+    '网络设置保存失败。': 'Could not save network settings.',
+})
+# Desktop extension choices, drag-and-drop and quota feedback.
+EN.update({
+    '选择应用扩展处理方式': 'App Extensions',
+    '检测到 {0} 个应用扩展、{1} 个动态库和 {2} 个框架。': 'Found {0} app extension(s), {1} dynamic library/libraries and {2} framework(s).',
+    '两种方式均保留主应用的动态库和框架，不会修改原始 IPA。': 'Both options keep the main app’s libraries and frameworks. The original IPA stays unchanged.',
+    '保留并分别签名': 'Keep and sign each extension',
+    '每个扩展需独立描述文件，可能占用额外 App ID。部分功能还需要团队支持的权限。': 'Each extension needs its own profile and may use another App ID. Some features also require capabilities supported by your team.',
+    '仅签主应用': 'Sign the main app only',
+    '只从输出副本中省略 PlugIns 下的 .appex。小组件、分享等扩展功能将不可用。': 'Only .appex bundles in PlugIns are omitted from the output. Features such as widgets and share extensions will be unavailable.',
+    '需要新增 {0} 个 App ID，团队当前剩余 {1} 个。': 'New App IDs needed: {0}. Available on this team: {1}.',
+    '拖入 IPA，或点右侧选择文件': 'Drop an IPA here or choose a file',
+    '拖入已签名的 IPA，或点右侧选择文件': 'Drop a signed IPA here or choose a file',
+    '无法读取 IPA 或输出目录，请检查文件位置和权限。': 'Cannot read the IPA or output folder. Check the file location and permissions.',
+    '有效期、设备与 App 数量由 Apple 限制。扩展可分别签名，也可从输出副本中省略。安装仍需有效签名和相应的设备设置。': 'Apple controls expiry, device and app limits. Extensions can be signed separately or omitted from the output copy. Installation still requires a valid signature and device settings.',
+})
+EN.update({
+    '登录前解包并检查应用组件':'Extracting and checking app components before sign-in',
+    '签名主程序、应用扩展与内置动态库':'Signing the main app, extensions and embedded libraries',
+    '本地 IPA 解包或组件检查失败，未登录 Apple':'Local IPA extraction or component verification failed before Apple sign-in',
+    '已取消扩展签名，未登录 Apple。':'Extension signing canceled before Apple sign-in.',
+    '可用 App ID 不足；未申请新证书或注册新应用。可重新选择仅签主应用。':'Not enough App IDs. No certificate was requested or new app registered. Retry with just the main app.',
+    '扩展的标识或目录结构不受支持。未生成签名包。':'Unsupported extension identifier or layout. No signed IPA was created.',
+    '包内路径冲突、组件无效或体积异常，已停止处理。':'Conflicting paths, invalid components or excessive archive size. Processing stopped.',
+})
+EN.update({
+    "主应用缺少签名资源和描述文件，请先签名，再安装。": "No signing resources or profile were found for the main app. Sign it before installing.",
+    "主应用或扩展的包名与描述文件不匹配，请重新签名。": "An app or extension does not match its provisioning profile. Sign the IPA again.",
+    "开发包中的扩展缺少独立描述文件，请重新签名。": "An extension has no provisioning profile. Sign the IPA again.",
+    "主应用或扩展的描述文件不包含所选 iPhone，请为该设备重新签名。": "The selected iPhone is not included in an app or extension profile. Sign it for this device.",
+    "主应用或扩展的描述文件已过期，请重新签名。": "An app or extension profile has expired. Sign it again.",
+    "核对目标包名与团队 App ID 额度": "Checking bundle ID and team App ID quota",
+    "Apple 开发令牌服务返回状态码：{code}。请检查账号状态或稍后重试。": "Apple developer token service returned status {code}. Check your account status or try again later.",
+    "Apple 开发服务返回的 App ID 列表格式异常；未输出原始响应。": "Apple developer service returned an unexpected App ID response format. Raw responses are hidden.",
+    "Apple 账号需要额外安全验证，请先在苹果官网或受信任设备完成验证后再试。": "Additional Apple account security verification is required. Complete it on Apple's site or a trusted device first.",
+    "目标应用包名（含团队后缀）格式无效或过长，已停止签名。": "The target bundle ID (with team suffix) is invalid or too long. Signing stopped.",
+    "未能从 Apple 账号获取开发会话令牌；请检查网络、代理或重新登录。": "Could not obtain a developer session token from Apple. Check your network/proxy or sign in again.",
+    "登录会话缺少账户标识，请重新登录并完成双重认证。": "The login session is missing an account identifier. Sign in again and complete two-factor authentication.",
+    "Apple 开发服务返回的数据格式无法解析；未输出原始响应。": "Could not parse the Apple developer service response. Raw responses are hidden.",
+    "Apple 开发服务请求未成功；请检查网络、代理或稍后重试。": "The Apple developer service request failed. Check your network/proxy or try again later.",
+    "无法读取 Apple 开发者团队列表；请检查网络、代理或开发者协议状态。": "Could not read Apple developer teams. Check your network/proxy or developer agreement status.",
+    "无法读取团队 App ID 列表；请检查网络或稍后重试。": "Could not read team App IDs. Check your network or try again later.",
+    "认证辅助服务（Anisette）初始化或连接失败；请检查网络或代理设置，这不代表账号密码错误。": "Anisette helper service initialization or connection failed. Check your network/proxy; this does not mean your password is wrong.",
+    "Apple 认证服务限流（HTTP 429）；若开启了代理请切换节点或对 Apple 域名直连，稍后重试。": "Apple authentication rate-limited (HTTP 429). Switch proxy nodes or bypass proxy for Apple domains, then retry.",
+    "Apple 认证服务返回 HTTP 错误（常见于代理节点触发 429 限流或 503）；请切换代理或直连 Apple 域名后重试。": "Apple authentication returned an HTTP error (often HTTP 429/503 on shared proxy nodes). Switch proxy or bypass Apple domains and retry.",
+    "无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。": "Could not reach Apple authentication service (GrandSlam). Check your network, system proxy or firewall.",
+    "Apple 认证服务返回的数据格式异常；未输出原始响应。": "Apple authentication service returned an unexpected format. Raw responses are hidden.",
+    "受信任设备验证码未通过，请重新输入最新 6 位验证码。": "Trusted device verification code was rejected. Enter the latest 6-digit code.",
+    "Apple 双重认证请求失败；请检查网络或代理设置后重试。": "Apple two-factor authentication request failed. Check your network or proxy and retry.",
+    "Apple 登录会话解密或解析失败，请重新登录。": "Could not decrypt or parse the Apple login session. Sign in again.",
+    "Apple 开发证书服务请求失败；未自动吊销任何证书，请检查网络或稍后重试。": "Apple development certificate request failed. No certificate was revoked; check your network and retry.",
+    "Apple 设备登记服务请求失败；请检查 UDID、网络或代理设置。": "Apple device registration request failed. Check the UDID, network or proxy settings.",
+    "Apple App ID 或描述文件服务请求失败；请检查网络或稍后重试。": "Apple App ID or provisioning profile request failed. Check your network and retry.",
+    "本地认证缓存目录读写失败，请检查程序目录权限或磁盘空间。": "Could not read or write the local authentication cache directory. Check folder permissions and disk space.",
+})
 _code_templates=[(re.compile('^'+re.escape(k).replace(re.escape('{code}'),r'(-?\d+)')+'$'),v)for k,v in EN.items()if '{code}'in k]
 def tr(value):
     if _language=='zh':return value

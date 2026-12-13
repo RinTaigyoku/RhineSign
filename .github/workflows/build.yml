@@ -27,6 +27,8 @@ jobs:
         run: cargo test --locked --release --manifest-path engine/Cargo.toml
       - name: Build engine
         run: cargo build --locked --release --manifest-path engine/Cargo.toml
+      - name: Check standard extension layouts offline
+        run: python scripts/test_extension_matrix.py --engine engine/target/release/rhinesign-engine.exe --output build/extension-matrix
       - name: Test desktop
         run: python -m unittest discover -s tests -v
       - name: Engine self-test
@@ -37,6 +39,13 @@ jobs:
         run: python -m pip install pyinstaller==6.16.0
       - name: Package window and corresponding source
         run: python scripts/package.py
+      - name: Test packaged desktop UI
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $app = Start-Process -FilePath "dist/RhineSign/RhineSign.exe" -WindowStyle Hidden -Wait -PassThru -ArgumentList "--ui-self-test", "build/ui-results"
+          if ($app.ExitCode -ne 0 -or !(Test-Path -LiteralPath "build/ui-results/result.json")) { throw "UI tests failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: RhineSign-Windows-x64

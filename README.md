@@ -12,20 +12,21 @@
 
 <p align="center"><a href="#下载">下载</a> · <a href="#界面">界面</a> · <a href="#怎么用">使用方法</a> · <a href="#几个常见问题">常见问题</a> · <a href="#english">English</a></p>
 
-我做这个工具，是想把选择 IPA、个人签名和安装放到一个窗口里。账号认证失败时，至少能看清失败在哪一步，而不是只得到一句“账号或密码错误”。
+我做这个工具，就是想把选IPA、Apple ID个人签名和USB安装放到一个窗口里。认证或者网络出问题时，至少能看清卡在哪一步，不至于每次都只弹一句“账号或密码错误”。
 
-支持中文和英文。由 **RinTaigyoku** 维护 · [哔哩哔哩主页](https://space.bilibili.com/630856108)。
+支持中文和英文，由 **RinTaigyoku** 维护 · [哔哩哔哩主页](https://space.bilibili.com/630856108)。
 
 ## 能做什么
 
 | 功能 | 说明 |
 | --- | --- |
-| Apple ID 个人签名 | 自由选择 IPA，支持双重认证和开发者团队选择，结果单独输出 |
-| USB 连接与安装 | 读取 iPhone、带入 UDID、安装已签名 IPA，也可签名后接着安装 |
-| 可选记住账号 | 默认关闭；开启后用 Windows 当前用户加密，取消勾选即删除 |
-| 证书额度处理 | 遇到 7460 时列出证书，由你选择并再次确认，不会自动撤销 |
-| 看得见的执行过程 | 默认展开运行详情，显示认证、签名、打包、校验和安装阶段 |
-| 中英切换 | 界面、提示和常见错误说明支持中文与英文 |
+| Apple ID个人签名 | 自由选择IPA，支持双重认证、团队选择，以及标准应用扩展（`.appex`）保留或省略，结果单独输出 |
+| USB连接与安装 | 读取iPhone、带入UDID、安装已签名IPA，也可以签名完直接接着安装 |
+| Apple直连代理绕过 | 设置页默认勾选Apple认证与开发服务直连，开着Clash一类系统代理时不容易把登录请求断掉 |
+| 可选记住账号 | 默认关闭；勾选后用Windows当前用户加密保存在本机，取消勾选就删掉 |
+| 证书额度处理 | 碰到7460时列出已有证书，由你自己选并二次确认，不会擅自撤销 |
+| 看得见的执行过程 | 默认展开运行详情，把认证、签名、打包、校验、安装和网络故障分类写清楚 |
+| 中英切换 | 界面、提示和常见报错都支持中文和英文 |
 
 ## 界面
 
@@ -54,13 +55,13 @@
 
 从 [Releases](https://github.com/RinTaigyoku/RhineSign/releases) 下载 Windows x64 压缩包，完整解压后打开 `RhineSign.exe`。不要单独移动 EXE，旁边的 `_internal` 也要保留。
 
-目前是 **1.0 正式版**。基于实测反馈“本次功能全部正常并且可以用”的版本定版，保留已通过使用验证的功能。其他设备和系统组合仍可能存在差异；遇到问题欢迎反馈。
+**当前版本：2.0（`v2.0.0`，Windows桌面版）**，已在iPhone 17（iOS 26.5.1）上实测跑通USB读取、个人签名与安装。[2.0兼容性与说明](docs/release-2.0.md)
 
 ## 怎么用
 
 1. 安装 Apple 官方的 Windows 设备软件。程序“设备安装”和“设置与关于”均有下载与帮助按钮，也可以查看 [Apple 官方安装说明](https://support.apple.com/zh-cn/118290)，或打开 [Microsoft Store 的 Apple 设备页面](https://apps.microsoft.com/detail/9np83lwlpz9k)。电脑已经能通过 Apple Devices 或 iTunes 识别手机的话，通常可以直接用。
 2. 数据线连接 iPhone，解锁，在手机上信任电脑。打开“设备安装”，刷新并连接设备，UDID 会带到签名页。
-3. 在“个人签名”填写 Apple ID、登录密码，选择任意 IPA。阅读设置里的服务说明，勾选同意后开始。需要双重认证时，在弹窗输入验证码。
+3. 在“个人签名”填写 Apple ID、登录密码，选择有权签名且来源可信的 IPA。阅读设置里的服务说明，勾选同意后开始。需要双重认证时，在弹窗输入验证码。
 4. 签名完成后，到程序旁的 `签名输出` 找到新 IPA。原文件不会覆盖。可以勾选签名完成后安装，也可以在“设备安装”单独选择已有签名的 IPA。
 
 需要记住账号时，填好密码后勾选密码栏下方的选项即可。保持不勾选时，下次启动仍需手动输入。保存的是本机加密副本，不是把密码写进配置文件。
@@ -75,7 +76,9 @@
 
 **免费账号能一直用吗？** 有效期、设备数、App ID 与安装数量由 Apple 限制，工具不能取消这些限制。过期需要重新签名。
 
-**什么包都能签吗？** 暂时不支持包含 App Extension 的 IPA，也不能把受 App Store 加密保护的可执行文件直接变成可重签版本。安装功能同样不能绕过签名验证。
+**扩展和插件怎么选？** 2.0能识别标准的`PlugIns/*.appex`。选保留会给每个扩展单独签一份描述文件（会多占App ID）；只签主应用的话，只从输出副本里省掉这些扩展，不动原包。两种方式都会保留主应用的动态库和框架，点取消不会登录Apple。原应用要求的部分权限不一定能在个人团队下用，也不支持把App Store加密包直接变可重签版本，只处理自己有权签名、来源可信的IPA。
+
+**开着代理登录卡住或者报错？** 「设置与关于 → 网络设置」里默认勾选了「Apple 认证与开发服务直连（绕过本机系统代理）」，只在登录和签名时对`.apple.com`/`apple.com`生效。开着Clash这类本地HTTP代理时，GrandSlam认证很容易被半路断开，勾着能直接避开；如果你的网络环境必须走代理才能连Apple，取消勾选就行。
 
 **识别不到手机怎么办？** 先检查数据线、解锁和信任状态，再检查 Apple Mobile Device Service。只支持 USB，不会自动连接网络设备。
 
@@ -102,6 +105,7 @@ python patch_signing_dependency.py
 cargo test --locked --release --manifest-path engine/Cargo.toml
 cargo build --locked --release --manifest-path engine/Cargo.toml
 python -m unittest discover -s tests -v
+python engine/collect_licenses.py
 python -m pip install pyinstaller==6.16.0
 python scripts/package.py
 ```
@@ -120,8 +124,10 @@ Download the Windows x64 archive from [Releases](https://github.com/RinTaigyoku/
 
 The Devices and Settings pages link to [Apple's official setup instructions](https://support.apple.com/en-us/118290) and the Apple Devices listing in Microsoft Store. Use the eye buttons to show or hide a password or verification code. The title bar's minimize button keeps the operation running in the Windows taskbar.
 
-**Version 1.0 is the first stable release**, promoted from the build whose functionality was confirmed working in user testing. This does not establish compatibility with every device or OS combination. Apple account limits, expiry, signature verification and Developer Mode still apply. Signing IPAs containing App Extensions is not supported yet.
+**Version 2.0 (`v2.0.0`)** is the current Windows desktop release, tested on a real iPhone 17 (iOS 26.5.1) for USB discovery, Apple ID signing and installation. This does not guarantee compatibility with every device or OS combination; Apple account limits, expiry, signature verification and Developer Mode still apply.
 
 Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app`. Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
+
+What is new in 2.0: standard `.appex` extension handling (keep and sign separately, or omit from the output copy), Windows reserved-character filename aliasing during local extraction/repacking, clearer error classification for Apple auth/developer/proxy failures, case-insensitive UDID verification, and a persistent **Network settings** option (enabled by default) that bypasses local HTTP proxies for Apple auth and developer services.
 
 Build instructions are above. Source is MIT; dependencies retain their licenses. Corresponding source for the patched LGPL signing library is included in each release. This is an unofficial community project.

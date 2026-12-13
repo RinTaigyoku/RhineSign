@@ -10,7 +10,10 @@ def prepare(output):
     archive=output.parent/'apple-codesign-quick-0.1.0.crate'
     if not archive.exists():archive.write_bytes(urllib.request.urlopen('https://static.crates.io/crates/apple-codesign-quick/apple-codesign-quick-0.1.0.crate',timeout=45).read())
     assert hashlib.sha256(archive.read_bytes()).hexdigest()==EXPECTED
-    if (output/'RHINESIGN_PATCH.json').exists():return
+    receipt=output/'RHINESIGN_PATCH.json'
+    if receipt.exists():
+        if json.loads(receipt.read_text('utf8')).get('archive_paths') == 1:return
+        raise RuntimeError('Old generated dependency: use a fresh output directory')
     with tarfile.open(archive)as tar:
         for member in tar.getmembers():
             rel=Path(*Path(member.name).parts[1:]);target=(output/rel).resolve();assert target.is_relative_to(output)
@@ -52,7 +55,17 @@ def prepare(output):
             assert_eq!(cd[hash_off-5*hash_size..hash_off-4*hash_size].iter().all(|b|*b==0),!executable);
         }
     }''')
-    (output/'RHINESIGN_PATCH.json').write_text(json.dumps({'upstream_crate_sha256':EXPECTED,'change':'omit XML/DER entitlement blobs and zero the permission hash for non-executable nested code; executable DER retained','license':'LGPL-2.1-or-later','author':'RhineSign'},indent=2),'utf8')
+    # Restore iOS paths BEFORE encoding and signing CodeResources, never after signing.
+    replace(output/'src/bundle.rs','    Ok(parts.join("/"))',r'''    Ok(rhinesign_ipa_name(&parts.join("/")))
+}
+
+/// The archive reader reserves these private characters and refuses literal collisions.
+pub fn rhinesign_ipa_name(local: &str) -> String {
+    local.chars().map(|c| match c {
+        '\u{f02a}'=>'*', '\u{f03f}'=>'?', '\u{f03c}'=>'<',
+        '\u{f03e}'=>'>', '\u{f07c}'=>'|', '\u{f022}'=>'"', _=>c,
+    }).collect()''')
+    (output/'RHINESIGN_PATCH.json').write_text(json.dumps({'upstream_crate_sha256':EXPECTED,'archive_paths':1,'change':'restore iOS resource names before signing; omit XML/DER entitlement blobs and zero the permission hash for non-executable nested code; executable DER retained','license':'LGPL-2.1-or-later','author':'RhineSign'},indent=2),'utf8')
     print('Prepared pinned LGPL signing dependency and synthetic Mach-O regression')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=ROOT/'engine/generated-deps/apple-codesign-quick');a=p.parse_args();prepare(a.output)

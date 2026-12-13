@@ -1,6 +1,6 @@
 [package]
 name = "rhinesign-engine"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 license = "MIT"
 
@@ -10,7 +10,6 @@ idevice = { version = "=0.1.68", default-features = false, features = ["ring", "
 apple-codesign-quick = "0.1.0"
 tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "time"] }
 rootcause = "0.12"
-rpassword = "7.4"
 zeroize = "1.8"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 plist = "1.8"

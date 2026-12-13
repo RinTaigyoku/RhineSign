@@ -97,9 +97,14 @@ class DesktopTests(unittest.TestCase):
 
     def test_dynamic_apple_codes(self):
         i18n.set_language('en')
-        for value in (-22411,7460):
-            source=f'Apple 认证返回码：{value}。这不是一律代表密码错误。'
-            self.assertIn(str(value),i18n.tr(source));self.assertNotRegex(i18n.tr(source),'[\u3400-\u9fff]')
+        for template in (
+            'Apple 认证返回码：{value}。这不是一律代表密码错误。',
+            'Apple 开发服务返回码：{value}。未自动吊销任何证书。',
+            'Apple 开发令牌服务返回状态码：{value}。请检查账号状态或稍后重试。',
+        ):
+            for value in (-22411,403,7460):
+                source=template.format(value=value)
+                self.assertIn(str(value),i18n.tr(source));self.assertNotRegex(i18n.tr(source),'[\u3400-\u9fff]')
         i18n.set_language('zh');self.assertEqual(i18n.tr('个人签名'),'个人签名')
 
     def test_privacy_boundaries(self):
@@ -122,6 +127,8 @@ class DesktopTests(unittest.TestCase):
         import window
         app=window.create_application();root=window.RhineWindow(preview=True)
         self.assertFalse(root.remember.get());self.assertEqual(root.password.get(),'')
+        self.assertFalse(hasattr(root,'companion_button'))
+        self.assertFalse(hasattr(root,'receive_button'))
         try:
             for lang in ('zh','en'):
                 i18n.set_language(lang);root.build();app.processEvents()
@@ -130,8 +137,51 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(root.windowTitle(),'RhineSign')
                 self.assertFalse(root.log.isHidden())
                 self.assertTrue(root.windowFlags()&window.Qt.FramelessWindowHint)
+                self.assertFalse(root.direct_apple_check.isHidden())
                 root.email.set('synthetic@example.invalid')
                 self.assertTrue(any(e.text()=='synthetic@example.invalid'for e in root.entries))
+        finally:root.close();app.processEvents()
+
+    def test_direct_apple_setting_and_child_env(self):
+        import operations
+        with tempfile.TemporaryDirectory()as folder:
+            cfg=Path(folder)/'settings.json'
+            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':True})
+            operations.save_settings(lang='en',direct_apple=False,path=cfg)
+            self.assertEqual(operations.read_settings(cfg),{'language':'en','direct_apple':False})
+            operations.save_settings(lang='zh',path=cfg)
+            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':False})
+        env_on=operations.child_env('--gui',direct_apple=True)
+        self.assertIn('.apple.com',env_on['NO_PROXY'])
+        self.assertIn('apple.com',env_on['NO_PROXY'])
+        env_dev=operations.child_env('--devices',direct_apple=True)
+        self.assertEqual(env_dev.get('NO_PROXY'),os.environ.get('NO_PROXY'))
+        env_off=operations.child_env('--gui',direct_apple=False)
+        self.assertEqual(env_off.get('NO_PROXY'),os.environ.get('NO_PROXY'))
+        merged=operations.child_env('--gui',direct_apple=True,base_env={'NO_PROXY':'localhost, .Apple.com','no_proxy':'127.0.0.1,localhost'})
+        self.assertEqual(merged['NO_PROXY'],'localhost,.Apple.com,127.0.0.1,apple.com')
+        if os.name=='nt':
+            self.assertNotIn('no_proxy',merged)
+        else:
+            self.assertEqual(merged['no_proxy'],merged['NO_PROXY'])
+
+    def test_repeated_switch_language_preserves_state_and_retranslates_idle_status(self):
+        import window
+        app=window.create_application();root=window.RhineWindow(preview=True)
+        try:
+            root.email.set('user@example.invalid')
+            root.direct_apple.set(False)
+            root.device_status.set('未发现 USB 设备。请检查数据线和 Apple 设备服务。')
+            root.switch_language();app.processEvents()
+            self.assertEqual(root.device_status.get(),i18n.EN['未发现 USB 设备。请检查数据线和 Apple 设备服务。'])
+            self.assertFalse(root.direct_apple_check.isChecked())
+            self.assertEqual(root.email.get(),'user@example.invalid')
+            root.device_status.set('My iPhone · iOS 26.5.1\n00008150-0000000000000000')
+            root.switch_language();app.processEvents()
+            self.assertIn('My iPhone · iOS 26.5.1',root.device_status.get())
+            root.direct_apple.set(True);root.email.set('after@example.invalid');app.processEvents()
+            self.assertTrue(root.direct_apple_check.isChecked())
+            self.assertTrue(any(e.text()=='after@example.invalid'for e in root.entries))
         finally:root.close();app.processEvents()
 
 if __name__=='__main__':unittest.main()

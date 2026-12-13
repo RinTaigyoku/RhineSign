@@ -1,16 +1,12 @@
 """Apple ID personal signing window. Secrets are passed only through child pipes."""
+import ctypes
 import json
 import os
 from pathlib import Path
-import queue
 import re
-import shutil
-import subprocess
 import sys
-import threading
-import ctypes
 from i18n import tr as _t
-VERSION = '1.0.0'
+VERSION = '2.0.0'
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, '_MEIPASS', BASE))
 
@@ -77,7 +73,7 @@ def validate(email, password, udid, ipa, consent):
     if not email.strip() or not password:
         return _t('请填写 Apple ID 和登录密码。')
     if not re.fullmatch('(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{8}-[0-9a-fA-F]{16})', udid.strip()):
-        return _t('UDID 格式无效，请从爱思设备信息中完整复制。')
+        return _t('UDID 格式无效，请点击「读取设备」或粘贴完整 UDID。')
     if not Path(ipa).is_file() or Path(ipa).suffix.lower() != '.ipa':
         return _t('请选择一个存在的 IPA 文件。')
     if not consent:

@@ -1,4 +1,8 @@
-import json,os,queue,re,shutil,subprocess,threading,webbrowser
+import json,math,os,queue,re,shutil,subprocess,threading,time,webbrowser
+from collections import deque
+from PySide6.QtCore import QObject,Signal,Qt
+from PySide6.QtWidgets import QLabel
+from qt_helpers import Button
 from pathlib import Path
 from security import BASE,BUNDLE,VERSION,key_storage,validate,save_account
 from i18n import tr as t,set_language,language
@@ -6,23 +10,56 @@ from qt_helpers import messagebox,filedialog
 PROJECT='https://github.com/RinTaigyoku/RhineSign'
 APPLE_DEVICES='https://apps.microsoft.com/detail/9np83lwlpz9k'
 SETTINGS=BASE/'.rhinesign-settings.json'
-def read_settings():
-    try:
-        data = json.loads(SETTINGS.read_text('utf8'))
-        return {'language': data.get('language') if data.get('language') in ('zh', 'en') else 'zh'}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {'language': 'zh'}
+APPLE_NO_PROXY=('.apple.com','apple.com')
 
-def save_settings(value):
-    temp = SETTINGS.with_suffix('.json.tmp')
-    temp.write_text(json.dumps({'language': value}, ensure_ascii=False), 'utf8')
-    os.replace(temp, SETTINGS)
+def read_settings(path=SETTINGS):
+    try:
+        data = json.loads(Path(path).read_text('utf8'))
+        lang = data.get('language') if data.get('language') in ('zh', 'en') else 'zh'
+        direct = data.get('direct_apple') if isinstance(data.get('direct_apple'), bool) else True
+        return {'language': lang, 'direct_apple': direct}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {'language': 'zh', 'direct_apple': True}
+
+def save_settings(lang=None, direct_apple=None, path=SETTINGS):
+    path = Path(path)
+    current = read_settings(path)
+    payload = {
+        'language': lang if lang in ('zh', 'en') else current['language'],
+        'direct_apple': direct_apple if isinstance(direct_apple, bool) else current['direct_apple'],
+    }
+    temp = path.with_suffix('.json.tmp')
+    temp.write_text(json.dumps(payload, ensure_ascii=False), 'utf8')
+    os.replace(temp, path)
 
 def engine_path():
     return BUNDLE / 'engine' / 'rhinesign-engine.exe'
 
-def spawn(command):
-    return subprocess.Popen([str(engine_path()), command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8', cwd=BASE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+def child_env(command, direct_apple=True, base_env=None):
+    env = dict(os.environ if base_env is None else base_env)
+    if command == '--gui' and direct_apple:
+        existing = []
+        seen = set()
+        for key in ('NO_PROXY', 'no_proxy'):
+            for host in env.get(key, '').split(','):
+                host = host.strip()
+                if host and host.lower() not in seen:
+                    seen.add(host.lower())
+                    existing.append(host)
+        for host in APPLE_NO_PROXY:
+            if host.lower() not in seen:
+                seen.add(host.lower())
+                existing.append(host)
+        merged = ','.join(existing)
+        env['NO_PROXY'] = merged
+        if os.name == 'nt':
+            env.pop('no_proxy', None)
+        else:
+            env['no_proxy'] = merged
+    return env
+
+def spawn(command, direct_apple=True):
+    return subprocess.Popen([str(engine_path()), command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8', cwd=BASE, env=child_env(command, direct_apple), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 def cleanup_workspace(path, pid, base=BASE):
     if path is None:
@@ -37,6 +74,45 @@ def cleanup_workspace(path, pid, base=BASE):
         return
     if path.is_dir():
         shutil.rmtree(path)
+
+class EngineEvents(QObject):
+    """One queued GUI wake-up per burst; never merge progress across a prompt or stage."""
+    ready = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._lock = threading.Lock()
+        self._items = deque()
+        self._scheduled = False
+
+    def put(self, event):
+        with self._lock:
+            if (self._items and event['type'] == self._items[-1]['type'] == 'progress'
+                    and event['process'] is self._items[-1]['process']):
+                self._items[-1] = event
+            else:
+                self._items.append(event)
+            if self._scheduled:
+                return
+            self._scheduled = True
+        self.ready.emit()
+
+    def get_nowait(self):
+        with self._lock:
+            if self._items:
+                return self._items.popleft()
+            self._scheduled = False
+            raise queue.Empty
+
+
+def terminate_child(process):
+    if process is not None and process.poll() is None:
+        try:
+            process.terminate()
+        except OSError:
+            if process.poll() is None:
+                raise
+
 
 class Operations:
 
@@ -59,16 +135,27 @@ class Operations:
     def remember_changed(self,checked):
         self.persist_account()
 
-    def switch_language(self):
-        if self.running or self.aux:
+    def direct_apple_changed(self, checked):
+        if self.preview:
             return
+        try:
+            save_settings(direct_apple=bool(checked))
+        except OSError:
+            messagebox.showerror('RhineSign', t('网络设置保存失败。'), parent=self.root)
+
+    def switch_language(self):
+        if self.running or self.aux or self.dialog:
+            return
+        selection = self.selector.current()
         set_language('en' if language() == 'zh' else 'zh')
         try:
-            save_settings(language())
+            if not self.preview:
+                save_settings(lang=language(), direct_apple=bool(self.direct_apple.get()))
         except OSError:
             messagebox.showerror('RhineSign', t('语言设置保存失败。'), parent=self.root)
         self.root.title('RhineSign')
         self.build()
+        self.selector.current(selection)
 
     def pick_ipa(self):
         value = filedialog.askopenfilename(parent=self.root, title=t('选择要签名的 IPA'), filetypes=[('IPA', '*.ipa')])
@@ -119,8 +206,13 @@ class Operations:
             self.show('install')
             self.refresh_devices()
 
+    def set_aux_busy(self, busy):
+        state = 'disabled' if busy else 'normal'
+        for widget in (self.refresh, self.connect_button, self.langbutton, self.start_button, self.install_button):
+            widget.configure(state=state)
+
     def auxiliary(self, command, payload=None):
-        if self.running or self.aux:
+        if self.running or self.aux or self.preview or self._closed or self.dialog:
             return
         try:
             self.aux = spawn(command)
@@ -128,11 +220,15 @@ class Operations:
             self.device_status.set(t('设备引擎启动失败，请完整解压程序。'))
             return
         if payload:
-            self.aux.stdin.write(json.dumps(payload) + '\n')
-            self.aux.stdin.flush()
-        self.refresh.configure(state='disabled')
-        self.connect_button.configure(state='disabled')
-        self.langbutton.configure(state='disabled')
+            try:
+                self.aux.stdin.write(json.dumps(payload) + '\n')
+                self.aux.stdin.flush()
+            except (OSError, ValueError):
+                terminate_child(self.aux)
+                self.aux = None
+                self.device_status.set(t('设备引擎启动失败，请完整解压程序。'))
+                return
+        self.set_aux_busy(True)
         threading.Thread(target=self.read_events, args=(self.aux, 'aux'), daemon=True).start()
 
     def send(self, value):
@@ -145,35 +241,57 @@ class Operations:
                 pass
         return False
 
-    def start(self):
-        if self.running or self.aux:
-            return
-        issue = validate(self.email.get(), self.password.get(), self.udid.get(), self.ipa.get(), self.consent.get())
+    def check_signing_input(self, email, password, udid, ipa, consent, owner):
+        issue = validate(email, password, udid, ipa, consent)
         if issue:
-            messagebox.showerror('RhineSign', issue, parent=self.root)
+            messagebox.showerror('RhineSign', issue, parent=owner)
+            return False
+        try:
+            space_low = shutil.disk_usage(BASE).free < Path(ipa).stat().st_size * 3
+        except OSError:
+            messagebox.showerror('RhineSign', t('无法读取 IPA 或输出目录，请检查文件位置和权限。'), parent=owner)
+            return False
+        if space_low:
+            messagebox.showerror('RhineSign', t('空间不足，请预留 IPA 大小三倍的可用空间。'), parent=owner)
+            return False
+        return True
+
+    def start(self):
+        if self.running or self.aux or self._closed or self.dialog:
             return
-        if not self.persist_account():return
-        if shutil.disk_usage(BASE).free < Path(self.ipa.get()).stat().st_size * 3:
-            messagebox.showerror('RhineSign', t('空间不足，请预留 IPA 大小三倍的可用空间。'), parent=self.root)
+        email, password = self.email.get().strip(), self.password.get()
+        udid, ipa = self.udid.get().strip(), self.ipa.get()
+        if not self.check_signing_input(email, password, udid, ipa, self.consent.get(), self.root):
             return
-        self.auto_request = None
-        if self.auto_install.get():
+        if not self.persist_account():
+            return
+        install = self.auto_install.get()
+        if install:
             d = self.selected_device()
-            if not d or d['udid'].lower() != self.udid.get().strip().lower():
+            if not d or d['udid'].lower() != udid.lower():
                 messagebox.showerror('RhineSign', t('安装目标与签名 UDID 不一致，请先读取目标设备。'), parent=self.root)
                 return
-            if not self.confirm_install(Path(self.ipa.get()).name, d['udid']):
+            if not self.confirm_install(Path(ipa).name, d['udid']):
                 return
-            self.auto_request = d['udid']
-        config = {'email': self.email.get().strip(), 'password': self.password.get(), 'udid': self.udid.get().strip(), 'ipa': self.ipa.get(), 'work_dir': str(BASE), 'consent': True}
-        self.launch('--gui', config)
-        config['password'] = ''
+            udid = d['udid']
+        self.launch_signing(email, password, udid, ipa, install)
 
-    def confirm_install(self, name, udid):
-        return messagebox.askyesno(t('确认安装'), name + '\n\niPhone: ' + udid + '\n\n' + t('同包名应用可能被覆盖更新。程序不会先卸载现有 App。是否继续？'), default='no', parent=self.root)
+    def launch_signing(self, email, password, udid, ipa, install):
+        self.pending_install = None
+        self.auto_request = udid if install else None
+        config = {'email': email, 'password': password, 'udid': udid, 'ipa': ipa,
+                  'work_dir': str(BASE), 'consent': True}
+        try:
+            if not self.launch('--gui', config):
+                self.auto_request = None
+        finally:
+            config['password'] = ''
+
+    def confirm_install(self, name, udid, parent=None):
+        return messagebox.askyesno(t('确认安装'), name + '\n\niPhone: ' + udid + '\n\n' + t('同包名应用可能被覆盖更新。程序不会先卸载现有 App。是否继续？'), default='no', parent=parent or self.root)
 
     def start_install(self):
-        if self.running or self.aux:
+        if self.running or self.aux or self._closed or self.dialog:
             return
         d = self.selected_device()
         path = Path(self.install_ipa.get())
@@ -187,12 +305,16 @@ class Operations:
             self.launch('--install', {'udid': d['udid'], 'ipa': str(path), 'confirmed': True})
 
     def launch(self, command, config):
+        if self.preview or self.running or self.aux or self._closed or self._close_pending:
+            return False
         try:
-            self.child = spawn(command)
+            direct = bool(self.direct_apple.get()) if hasattr(self, 'direct_apple') else True
+            self.child = spawn(command, direct_apple=direct)
         except OSError:
             messagebox.showerror('RhineSign', t('设备引擎启动失败，请完整解压程序。'), parent=self.root)
             return False
         self.operation = command
+        self.cancel_requested = False
         self.finished = False
         self.running = True
         self.stage = t('准备任务')
@@ -200,45 +322,136 @@ class Operations:
         self.install_status.set(self.stage)
         self.add_log(self.stage)
         self.set_busy(True)
-        self.send(config)
-        self.workspace = None
+        if not self.send(config):
+            self.cancel()
         self.progress.configure(value=0)
         self.install_progress.configure(value=0)
         threading.Thread(target=self.read_events, args=(self.child, 'main'), daemon=True).start()
         return True
 
     def read_events(self, process, channel):
+        # Runs on the pipe reader, including large workspace cleanup after cancellation.
+        workspace = None
+        last_progress = None
+        allowed = {'devices', 'connected', 'stage', 'error'} if channel == 'aux' else {
+            'stage', 'code', 'teams', 'certificates', 'storage', 'progress',
+            'done', 'error', 'installed', 'extensions', 'quota', 'workspace'
+        }
         try:
             for line in process.stdout:
                 if len(line) > 1024 * 1024:
                     continue
                 try:
-                    e = json.loads(line)
-                    if isinstance(e, dict) and e.get('type') in {'stage', 'code', 'teams', 'certificates', 'storage', 'progress', 'done', 'error', 'devices', 'connected', 'installed', 'workspace'}:
-                        e['channel'] = channel
-                        self.events.put(e)
-                except (ValueError, TypeError):
+                    event = json.loads(line)
+                    if not isinstance(event, dict) or event.get('type') not in allowed:
+                        continue
+                    kind = event['type']
+                    data = event.get('data')
+                    if not isinstance(data, list if kind in ('teams', 'certificates', 'devices') else dict):
+                        continue
+                    if kind == 'workspace':
+                        if isinstance(data.get('path'), str):
+                            workspace = data['path']
+                        continue
+                    if kind == 'progress':
+                        value = float(data['value'])
+                        if not math.isfinite(value):
+                            continue
+                        percent = round(max(0, min(100, value)))
+                        if percent == last_progress:
+                            continue
+                        last_progress = percent
+                        data = {'value': percent}
+                    else:
+                        last_progress = None
+                    self.events.put({'type': kind, 'data': data, 'channel': channel, 'process': process})
+                except (KeyError, ValueError, TypeError, OverflowError):
                     continue
+        except (OSError, UnicodeError):
+            # A broken pipe cannot deliver any further prompt or accept a response.
+            terminate_child(process)
         finally:
-            self.events.put({'type': 'exit', 'data': process.wait(), 'channel': channel})
+            code = process.wait()
+            if workspace and not self.preview:
+                try:
+                    cleanup_workspace(workspace, process.pid)
+                except OSError:
+                    pass
+            self.events.put({'type': 'exit', 'data': code, 'channel': channel, 'process': process})
+
+    def extension_dialog(self, data):
+        counts = tuple(data.get(k) for k in ('count', 'dylibs', 'frameworks'))
+        if not all(type(v) is int and 0 <= v <= 1_000_000 for v in counts) or not counts[0]:
+            self.cancel()
+            return
+        def choose(action):
+            if self.dialog is not dialog or self.cancel_requested or self._closed:
+                return
+            if action == 'cancel':
+                self.cancel_requested = True
+                self.pending_install = self.auto_request = None
+            if not self.send({'action': action}):
+                self.cancel()
+                return
+            self.dismiss_dialog()
+        dialog, box = self.new_dialog(t('选择应用扩展处理方式'), lambda: choose('cancel'))
+        dialog.setFixedWidth(520)
+        def paragraph(text, style='muted'):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            label.setObjectName(style)
+            box.addWidget(label)
+        paragraph(t('检测到 {0} 个应用扩展、{1} 个动态库和 {2} 个框架。').format(*counts), 'cardtitle')
+        paragraph(t('两种方式均保留主应用的动态库和框架，不会修改原始 IPA。'))
+        for action, title, description in [
+            ('keep', t('保留并分别签名'), t('每个扩展需独立描述文件，可能占用额外 App ID。部分功能还需要团队支持的权限。')),
+            ('omit', t('仅签主应用'), t('只从输出副本中省略 PlugIns 下的 .appex。小组件、分享等扩展功能将不可用。')),
+        ]:
+            button = Button(title, lambda checked=False, value=action: choose(value))
+            button.setAutoDefault(False)
+            box.addWidget(button)
+            paragraph(description)
+        cancel = Button(t('取消'), lambda: choose('cancel'))
+        box.addWidget(cancel)
+        cancel.setDefault(True)
+        dialog.show()
+        cancel.setFocus()
 
     def set_busy(self, busy):
         self.password_reveal.setEnabled(not busy)
-        for widget in self.entries + [self.remember_check,self.browse, self.paste, self.check, self.auto, self.start_button, self.install_button, self.install_pick, self.install_entry, self.refresh, self.connect_button, self.langbutton]:
+        for widget in self.entries + [self.remember_check, self.direct_apple_check, self.browse, self.paste, self.check, self.auto, self.start_button, self.install_button, self.install_pick, self.install_entry, self.refresh, self.connect_button, self.langbutton]:
             widget.configure(state='disabled' if busy else 'normal')
         self.selector.configure(state='disabled' if busy else 'readonly')
         self.cancel_button.configure(state='normal' if busy else 'disabled')
         self.install_cancel.configure(state='normal' if busy else 'disabled')
 
     def poll(self):
+        if self._closed:
+            return
+        if self._close_prompt:
+            self.after(100, self.poll)
+            return
+        # Yield to Qt between bursts instead of draining an unbounded pipe on the UI thread.
+        deadline = time.monotonic() + 0.005
         try:
-            while True:
+            for _ in range(32):
+                if time.monotonic() >= deadline:
+                    break
                 e = self.events.get_nowait()
-                kind = e['type']
-                data = e.get('data', {})
-                aux = e.get('channel') == 'aux'
-                if kind == 'workspace' and (not aux):
-                    self.workspace = data.get('path')
+                kind, data = e['type'], e['data']
+                aux = e['channel'] == 'aux'
+                if e['process'] is not (self.aux if aux else self.child):
+                    continue
+                if not aux and self.cancel_requested and kind != 'exit':
+                    continue
+                if kind == 'extensions':
+                    self.extension_dialog(data)
+                elif kind == 'quota':
+                    needed, available = data.get('needed'), data.get('available')
+                    if all(type(n) is int and n >= 0 for n in (needed, available)):
+                        self.stage = t('需要新增 {0} 个 App ID，团队当前剩余 {1} 个。').format(needed, available)
+                        self.status.set(self.stage)
+                        self.add_log(self.stage)
                 elif kind == 'stage':
                     self.stage = t(str(data.get('name', '')))
                     self.status.set(self.stage)
@@ -248,12 +461,10 @@ class Operations:
                     else:
                         self.add_log(self.stage)
                 elif kind == 'progress':
-                    try:
-                        value = max(0, min(100, float(data.get('value', 0))))
-                    except (ValueError, TypeError):
-                        continue
-                    self.progress.configure(value=value)
-                    self.install_progress.configure(value=value)
+                    value = data['value']
+                    if value != self.progress.value():
+                        self.progress.configure(value=value)
+                        self.install_progress.configure(value=value)
                 elif kind == 'devices':
                     previous = self.selected_device()
                     self.devices = data if isinstance(data, list) else []
@@ -266,9 +477,9 @@ class Operations:
                         if match is not None:
                             self.selector.current(match)
                         else:
-                            self.device_choice.set('')
+                            self.selector.current(-1)
                     else:
-                        self.device_choice.set('')
+                        self.selector.current(-1)
                     self.device_status.set(t('请选择设备并连接。') if self.devices else t('未发现 USB 设备。请检查数据线和 Apple 设备服务。'))
                 elif kind == 'connected':
                     self.udid.set(data['udid'])
@@ -277,7 +488,7 @@ class Operations:
                     getattr(self, {'code': 'code_dialog', 'teams': 'team_dialog', 'certificates': 'certificates_dialog'}[kind])(data)
                 elif kind == 'storage':
                     try:
-                        self.send(key_storage(data))
+                        self.send({'ok': False} if self.preview else key_storage(data))
                     except (OSError, ValueError, UnicodeError):
                         self.send({'ok': False})
                 elif kind == 'done':
@@ -304,39 +515,43 @@ class Operations:
                         self.finished = True
                         self.pending_install = None
                         self.dismiss_dialog()
-                        self.status.set(self.stage)
+                        self.status.set(detail)
                         self.install_status.set(detail)
                         self.add_log(detail)
                         messagebox.showerror(t('任务未完成'), self.stage + '\n\n' + detail, parent=self.root)
                 elif kind == 'exit':
                     if aux:
                         self.aux = None
-                        self.refresh.configure(state='normal')
-                        self.connect_button.configure(state='normal')
-                        self.langbutton.configure(state='normal')
+                        if not self.running:
+                            self.set_aux_busy(False)
+                        if self._close_pending:
+                            self.close()
                     else:
-                        try:
-                            cleanup_workspace(self.workspace, self.child.pid)
-                        except OSError:
-                            pass
+                        self.operation = None
+                        if data != 0 or self.cancel_requested or self._close_pending:
+                            self.pending_install = None
+                        self.auto_request = None
+                        self.child = None
                         self.running = False
                         self.dismiss_dialog()
                         self.set_busy(False)
-                        if not self.finished:
+                        if not self.finished or self.cancel_requested:
                             self.status.set(t('任务已停止'))
                             self.install_status.set(t('任务已停止'))
-                        if self.pending_install:
+                        if self._close_pending:
+                            self.close()
+                        elif self.pending_install:
                             request = self.pending_install
                             self.pending_install = None
                             self.show('install')
                             self.launch('--install', request)
         except queue.Empty:
-            pass
-        self.root.after(100, self.poll)
+            return
+        self.after(10, self.poll)
 
     def cancel(self):
         self.pending_install = None
         self.auto_request = None
-        if self.child and self.child.poll() is None:
-            self.child.terminate()
+        self.cancel_requested = True
+        terminate_child(self.child)
         self.dismiss_dialog()
