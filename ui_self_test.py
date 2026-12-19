@@ -44,6 +44,17 @@ def run(folder):
                 window.show(page)
                 application.processEvents()
                 assert window.heading.text() == tr({'sign': '个人签名', 'install': '设备安装', 'settings': '设置与关于'}[page])
+                if page == 'sign':
+                    assert window.app_groups_check.isVisible()
+                    assert window.app_groups_check.isChecked()
+                    assert window.increased_memory_check.isVisible()
+                    assert not window.increased_memory_check.isChecked()
+                    assert window.file_sharing_check.isVisible()
+                    assert not window.file_sharing_check.isChecked()
+                    assert window.remove_device_limit_check.isVisible()
+                    assert not window.remove_device_limit_check.isChecked()
+                    assert window.logs[0] == tr('等待选择 IPA。')
+                    checks.append(lang + '_entitlement_toggles')
                 if page == 'settings':
                     assert window.direct_apple_check.isVisible()
                     checks.append(lang + '_direct_apple_toggle')

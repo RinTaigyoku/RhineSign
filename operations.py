@@ -17,16 +17,38 @@ def read_settings(path=SETTINGS):
         data = json.loads(Path(path).read_text('utf8'))
         lang = data.get('language') if data.get('language') in ('zh', 'en') else 'zh'
         direct = data.get('direct_apple') if isinstance(data.get('direct_apple'), bool) else True
-        return {'language': lang, 'direct_apple': direct}
+        app_groups = data.get('app_groups') if isinstance(data.get('app_groups'), bool) else True
+        inc_mem = data.get('increased_memory_limit') if isinstance(data.get('increased_memory_limit'), bool) else False
+        file_sharing = data.get('file_sharing') if isinstance(data.get('file_sharing'), bool) else False
+        remove_dev = data.get('remove_device_limit') if isinstance(data.get('remove_device_limit'), bool) else False
+        return {
+            'language': lang,
+            'direct_apple': direct,
+            'app_groups': app_groups,
+            'increased_memory_limit': inc_mem,
+            'file_sharing': file_sharing,
+            'remove_device_limit': remove_dev,
+        }
     except (OSError, ValueError, TypeError, AttributeError):
-        return {'language': 'zh', 'direct_apple': True}
+        return {
+            'language': 'zh',
+            'direct_apple': True,
+            'app_groups': True,
+            'increased_memory_limit': False,
+            'file_sharing': False,
+            'remove_device_limit': False,
+        }
 
-def save_settings(lang=None, direct_apple=None, path=SETTINGS):
+def save_settings(lang=None, direct_apple=None, app_groups=None, increased_memory_limit=None, file_sharing=None, remove_device_limit=None, path=SETTINGS):
     path = Path(path)
     current = read_settings(path)
     payload = {
         'language': lang if lang in ('zh', 'en') else current['language'],
         'direct_apple': direct_apple if isinstance(direct_apple, bool) else current['direct_apple'],
+        'app_groups': app_groups if isinstance(app_groups, bool) else current['app_groups'],
+        'increased_memory_limit': increased_memory_limit if isinstance(increased_memory_limit, bool) else current['increased_memory_limit'],
+        'file_sharing': file_sharing if isinstance(file_sharing, bool) else current['file_sharing'],
+        'remove_device_limit': remove_device_limit if isinstance(remove_device_limit, bool) else current['remove_device_limit'],
     }
     temp = path.with_suffix('.json.tmp')
     temp.write_text(json.dumps(payload, ensure_ascii=False), 'utf8')
@@ -34,6 +56,23 @@ def save_settings(lang=None, direct_apple=None, path=SETTINGS):
 
 def engine_path():
     return BUNDLE / 'engine' / 'rhinesign-engine.exe'
+
+def has_system_proxy(base_env=None):
+    env = os.environ if base_env is None else base_env
+    for key in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'):
+        if str(env.get(key, '')).strip():
+            return True
+    if os.name == 'nt':
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Internet Settings') as k:
+                enabled, _ = winreg.QueryValueEx(k, 'ProxyEnable')
+                server, _ = winreg.QueryValueEx(k, 'ProxyServer')
+                if int(enabled) != 0 and str(server).strip():
+                    return True
+        except OSError:
+            pass
+    return False
 
 def child_env(command, direct_apple=True, base_env=None):
     env = dict(os.environ if base_env is None else base_env)
@@ -143,6 +182,38 @@ class Operations:
         except OSError:
             messagebox.showerror('RhineSign', t('网络设置保存失败。'), parent=self.root)
 
+    def app_groups_changed(self, checked):
+        if self.preview:
+            return
+        try:
+            save_settings(app_groups=bool(checked))
+        except OSError:
+            messagebox.showerror('RhineSign', t('签名设置保存失败。'), parent=self.root)
+
+    def increased_memory_changed(self, checked):
+        if self.preview:
+            return
+        try:
+            save_settings(increased_memory_limit=bool(checked))
+        except OSError:
+            messagebox.showerror('RhineSign', t('签名设置保存失败。'), parent=self.root)
+
+    def file_sharing_changed(self, checked):
+        if self.preview:
+            return
+        try:
+            save_settings(file_sharing=bool(checked))
+        except OSError:
+            messagebox.showerror('RhineSign', t('签名设置保存失败。'), parent=self.root)
+
+    def remove_device_limit_changed(self, checked):
+        if self.preview:
+            return
+        try:
+            save_settings(remove_device_limit=bool(checked))
+        except OSError:
+            messagebox.showerror('RhineSign', t('签名设置保存失败。'), parent=self.root)
+
     def switch_language(self):
         if self.running or self.aux or self.dialog:
             return
@@ -150,7 +221,14 @@ class Operations:
         set_language('en' if language() == 'zh' else 'zh')
         try:
             if not self.preview:
-                save_settings(lang=language(), direct_apple=bool(self.direct_apple.get()))
+                save_settings(
+                    lang=language(),
+                    direct_apple=bool(self.direct_apple.get()),
+                    app_groups=bool(self.app_groups.get()),
+                    increased_memory_limit=bool(self.increased_memory_limit.get()),
+                    file_sharing=bool(self.file_sharing.get()),
+                    remove_device_limit=bool(self.remove_device_limit.get()),
+                )
         except OSError:
             messagebox.showerror('RhineSign', t('语言设置保存失败。'), parent=self.root)
         self.root.title('RhineSign')
@@ -276,14 +354,31 @@ class Operations:
             udid = d['udid']
         self.launch_signing(email, password, udid, ipa, install)
 
-    def launch_signing(self, email, password, udid, ipa, install):
+    def launch_signing(self, email, password, udid, ipa, install, direct_override=None, is_fallback=False):
         self.pending_install = None
         self.auto_request = udid if install else None
+        self._sign_fallback_params = (email, udid, ipa, install)
+        self._sign_fallback_used = bool(is_fallback)
+        self._pending_route_fallback = None
+        direct = (bool(self.direct_apple.get()) if hasattr(self, 'direct_apple') else True) if direct_override is None else bool(direct_override)
+        self._sign_direct_used = direct
+        app_groups = bool(self.app_groups.get()) if hasattr(self, 'app_groups') else True
+        inc_mem = bool(self.increased_memory_limit.get()) if hasattr(self, 'increased_memory_limit') else False
+        file_sharing = bool(self.file_sharing.get()) if hasattr(self, 'file_sharing') else False
+        remove_dev = bool(self.remove_device_limit.get()) if hasattr(self, 'remove_device_limit') else False
         config = {'email': email, 'password': password, 'udid': udid, 'ipa': ipa,
-                  'work_dir': str(BASE), 'consent': True}
+                  'work_dir': str(BASE), 'consent': True, 'app_groups': app_groups,
+                  'increased_memory_limit': inc_mem, 'file_sharing': file_sharing,
+                  'remove_device_limit': remove_dev}
         try:
-            if not self.launch('--gui', config):
+            launched = (
+                self.launch('--gui', config)
+                if direct_override is None
+                else self.launch('--gui', config, direct_override=direct)
+            )
+            if not launched:
                 self.auto_request = None
+                self._sign_fallback_params = None
         finally:
             config['password'] = ''
 
@@ -304,11 +399,11 @@ class Operations:
         if self.confirm_install(path.name, d['udid']):
             self.launch('--install', {'udid': d['udid'], 'ipa': str(path), 'confirmed': True})
 
-    def launch(self, command, config):
+    def launch(self, command, config, direct_override=None):
         if self.preview or self.running or self.aux or self._closed or self._close_pending:
             return False
         try:
-            direct = bool(self.direct_apple.get()) if hasattr(self, 'direct_apple') else True
+            direct = (bool(self.direct_apple.get()) if hasattr(self, 'direct_apple') else True) if direct_override is None else bool(direct_override)
             self.child = spawn(command, direct_apple=direct)
         except OSError:
             messagebox.showerror('RhineSign', t('设备引擎启动失败，请完整解压程序。'), parent=self.root)
@@ -419,7 +514,7 @@ class Operations:
 
     def set_busy(self, busy):
         self.password_reveal.setEnabled(not busy)
-        for widget in self.entries + [self.remember_check, self.direct_apple_check, self.browse, self.paste, self.check, self.auto, self.start_button, self.install_button, self.install_pick, self.install_entry, self.refresh, self.connect_button, self.langbutton]:
+        for widget in self.entries + [self.remember_check, self.direct_apple_check, self.app_groups_check, self.increased_memory_check, self.file_sharing_check, self.remove_device_limit_check, self.browse, self.paste, self.check, self.auto, self.start_button, self.install_button, self.install_pick, self.install_entry, self.refresh, self.connect_button, self.langbutton]:
             widget.configure(state='disabled' if busy else 'normal')
         self.selector.configure(state='disabled' if busy else 'readonly')
         self.cancel_button.configure(state='normal' if busy else 'disabled')
@@ -497,6 +592,10 @@ class Operations:
                     self.install_ipa.set(self.last_output)
                     self.status.set(t('签名完成'))
                     self.progress.configure(value=100)
+                    if data.get('app_group'):
+                        self.add_log(t('应用组：') + str(data['app_group']))
+                    if data.get('increased_memory_limit'):
+                        self.add_log(t('已启用大内存权限（Increased Memory Limit）'))
                     self.add_log(t('输出：') + self.last_output)
                     if self.auto_request:
                         self.pending_install = {'ipa': self.last_output, 'udid': self.auto_request, 'confirmed': True}
@@ -508,12 +607,31 @@ class Operations:
                     self.install_progress.configure(value=100)
                     messagebox.showinfo('RhineSign', t('iPhone 已确认安装完成'), parent=self.root)
                 elif kind == 'error':
-                    detail = t(str(data.get('message', '')))
+                    raw_msg = str(data.get('message', ''))
+                    detail = t(raw_msg)
                     if aux:
                         self.device_status.set(detail)
+                    elif (
+                        self.operation == '--gui'
+                        and not self.cancel_requested
+                        and not getattr(self, '_sign_fallback_used', False)
+                        and getattr(self, '_sign_fallback_params', None)
+                        and raw_msg.startswith('无法连接 Apple 认证服务（GrandSlam')
+                        and has_system_proxy()
+                    ):
+                        next_direct = not getattr(self, '_sign_direct_used', True)
+                        self._pending_route_fallback = next_direct
+                        self.finished = True
+                        self.dismiss_dialog()
+                        note = t('通过代理连接 Apple 认证服务失败，正在自动切换直连重试一次...') if next_direct else t('直连 Apple 认证服务失败，正在自动切换走系统代理重试一次...')
+                        self.status.set(note)
+                        self.add_log(detail)
+                        self.add_log(note)
                     else:
                         self.finished = True
                         self.pending_install = None
+                        self._pending_route_fallback = None
+                        self._sign_fallback_params = None
                         self.dismiss_dialog()
                         self.status.set(detail)
                         self.install_status.set(detail)
@@ -527,6 +645,10 @@ class Operations:
                         if self._close_pending:
                             self.close()
                     else:
+                        fallback_direct = getattr(self, '_pending_route_fallback', None)
+                        fallback_params = getattr(self, '_sign_fallback_params', None)
+                        self._pending_route_fallback = None
+                        self._sign_fallback_params = None
                         self.operation = None
                         if data != 0 or self.cancel_requested or self._close_pending:
                             self.pending_install = None
@@ -535,16 +657,29 @@ class Operations:
                         self.running = False
                         self.dismiss_dialog()
                         self.set_busy(False)
-                        if not self.finished or self.cancel_requested:
-                            self.status.set(t('任务已停止'))
-                            self.install_status.set(t('任务已停止'))
-                        if self._close_pending:
-                            self.close()
-                        elif self.pending_install:
-                            request = self.pending_install
-                            self.pending_install = None
-                            self.show('install')
-                            self.launch('--install', request)
+                        if fallback_direct is not None and fallback_params and not self.cancel_requested and not self._close_pending and self.password.get():
+                            self.launch_signing(
+                                fallback_params[0], self.password.get(),
+                                fallback_params[1], fallback_params[2], fallback_params[3],
+                                direct_override=fallback_direct, is_fallback=True
+                            )
+                            if not self.running:
+                                self.finished = False
+                                self.status.set(t('任务已停止'))
+                                self.install_status.set(t('任务已停止'))
+                        else:
+                            if fallback_direct is not None:
+                                self.finished = False
+                            if not self.finished or self.cancel_requested:
+                                self.status.set(t('任务已停止'))
+                                self.install_status.set(t('任务已停止'))
+                            if self._close_pending:
+                                self.close()
+                            elif self.pending_install:
+                                request = self.pending_install
+                                self.pending_install = None
+                                self.show('install')
+                                self.launch('--install', request)
         except queue.Empty:
             return
         self.after(10, self.poll)
@@ -552,6 +687,8 @@ class Operations:
     def cancel(self):
         self.pending_install = None
         self.auto_request = None
+        self._pending_route_fallback = None
+        self._sign_fallback_params = None
         self.cancel_requested = True
         terminate_child(self.child)
         self.dismiss_dialog()

@@ -42,12 +42,41 @@ pub(crate) fn profile_matches(
             .is_some_and(|date| SystemTime::from(date) > SystemTime::now())
 }
 
+pub(crate) fn profile_has_app_group(d: &plist::Dictionary, group_id: &str) -> bool {
+    d.get("Entitlements")
+        .and_then(|v| v.as_dictionary())
+        .and_then(|v| v.get("com.apple.security.application-groups"))
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| a.iter().any(|v| v.as_string() == Some(group_id)))
+}
+
+pub(crate) fn profile_has_increased_memory(d: &plist::Dictionary) -> bool {
+    d.get("Entitlements")
+        .and_then(|v| v.as_dictionary())
+        .and_then(|v| v.get("com.apple.developer.kernel.increased-memory-limit"))
+        .and_then(|v| v.as_boolean())
+        == Some(true)
+}
+
+#[cfg(test)]
 pub(crate) fn check_downloaded_profile(
     raw: &[u8],
     team: &str,
     bundle: &str,
     udid: &str,
     cert: &[u8],
+) -> Result<(), Report> {
+    check_downloaded_profile_entitlements(raw, team, bundle, udid, cert, None, false)
+}
+
+pub(crate) fn check_downloaded_profile_entitlements(
+    raw: &[u8],
+    team: &str,
+    bundle: &str,
+    udid: &str,
+    cert: &[u8],
+    expected_group: Option<&str>,
+    expect_increased_memory: bool,
 ) -> Result<(), Report> {
     // Apple supplies a CMS-wrapped XML plist over validated TLS. This checks
     // content association/expiry, not an independent CMS trust-chain verdict.
@@ -62,11 +91,19 @@ pub(crate) fn check_downloaded_profile(
         + start
         + 8;
     let value = plist::Value::from_reader_xml(&raw[start..end])?;
-    if !value
-        .as_dictionary()
-        .is_some_and(|d| profile_matches(d, team, bundle, udid, cert))
-    {
+    let Some(dict) = value.as_dictionary() else {
         bail!("profile_association_or_expiry_mismatch");
+    };
+    if !profile_matches(dict, team, bundle, udid, cert) {
+        bail!("profile_association_or_expiry_mismatch");
+    }
+    if let Some(group_id) = expected_group
+        && !profile_has_app_group(dict, group_id)
+    {
+        bail!("profile_app_group_missing");
+    }
+    if expect_increased_memory && !profile_has_increased_memory(dict) {
+        bail!("profile_increased_memory_missing");
     }
     Ok(())
 }
@@ -242,6 +279,96 @@ pub(crate) fn verify_selected_resources(
     Ok(())
 }
 
+pub(crate) fn is_transient_auth_network_error(report: &Report) -> bool {
+    if report.iter_reports().any(|n| {
+        n.downcast_current_context::<SideloadError>()
+            .is_some_and(|e| matches!(e, SideloadError::AuthWithMessage(_, _)))
+    }) {
+        return false;
+    }
+    let contexts: Vec<&str> = report
+        .iter_reports()
+        .filter_map(|n| {
+            n.downcast_current_context::<&str>()
+                .copied()
+                .or_else(|| n.downcast_current_context::<String>().map(String::as_str))
+        })
+        .collect();
+    if contexts.iter().any(|&s| {
+        matches!(
+            s,
+            "Received error response from grandslam"
+                | "Received 429 Too Many Requests, no retries left"
+                | "Trusted device 2FA rejected"
+        )
+    }) {
+        return false;
+    }
+    contexts.iter().any(|&s| {
+        matches!(
+            s,
+            "Failed to fetch URL Bag"
+                | "Failed to read URL Bag response text"
+                | "Failed to send grandslam request"
+                | "Failed to read grandslam response as text"
+                | "Failed to request /v3/client_info from anisette server"
+                | "Failed to connect to provisioning socket"
+                | "Timed out connecting to provisioning socket. Try a different anisette server."
+        )
+    })
+}
+
+enum TransportHint {
+    Timeout,
+    Tls,
+    Dns,
+    Proxy,
+    Refused,
+    Reset,
+}
+
+fn classify_transport_hint(report: &Report) -> Option<TransportHint> {
+    let joined = format!("{report} {report:?}").to_ascii_lowercase();
+    if joined.contains("timed out") || joined.contains("timeout") {
+        return Some(TransportHint::Timeout);
+    }
+    if joined.contains("tls")
+        || joined.contains("certificate")
+        || joined.contains("handshake")
+        || joined.contains("schannel")
+        || joined.contains("sec_e_")
+        || joined.contains("ssl")
+    {
+        return Some(TransportHint::Tls);
+    }
+    if joined.contains("dns")
+        || joined.contains("resolve")
+        || joined.contains("lookup address")
+        || joined.contains("no such host")
+        || joined.contains("11001")
+    {
+        return Some(TransportHint::Dns);
+    }
+    if joined.contains("proxy") || joined.contains("tunnel") || joined.contains("407") {
+        return Some(TransportHint::Proxy);
+    }
+    if joined.contains("refused") || joined.contains("10061") {
+        return Some(TransportHint::Refused);
+    }
+    if joined.contains("reset")
+        || joined.contains("closed")
+        || joined.contains("eof")
+        || joined.contains("broken pipe")
+        || joined.contains("aborted")
+        || joined.contains("incomplete")
+        || joined.contains("10054")
+        || joined.contains("10053")
+    {
+        return Some(TransportHint::Reset);
+    }
+    None
+}
+
 pub(crate) fn safe_error(report: &Report) -> String {
     // Typed local failures are safe to classify without exposing paths or responses.
     let mut local_code = None;
@@ -404,9 +531,27 @@ pub(crate) fn safe_error(report: &Report) -> String {
             "Failed to send grandslam request"
             | "Failed to fetch URL Bag"
             | "Failed to read URL Bag response text"
-            | "Failed to read grandslam response as text" => {
-                Some("无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。")
-            }
+            | "Failed to read grandslam response as text" => Some(match classify_transport_hint(report) {
+                Some(TransportHint::Timeout) => {
+                    "无法连接 Apple 认证服务（GrandSlam，连接超时）；请检查网络、系统代理或防火墙设置。"
+                }
+                Some(TransportHint::Tls) => {
+                    "无法连接 Apple 认证服务（GrandSlam，TLS 握手或证书校验失败）；请检查网络、系统代理或防火墙设置。"
+                }
+                Some(TransportHint::Dns) => {
+                    "无法连接 Apple 认证服务（GrandSlam，域名解析失败）；请检查网络、系统代理或防火墙设置。"
+                }
+                Some(TransportHint::Proxy) => {
+                    "无法连接 Apple 认证服务（GrandSlam，系统代理或隧道连接失败）；请检查网络、系统代理或防火墙设置。"
+                }
+                Some(TransportHint::Refused) => {
+                    "无法连接 Apple 认证服务（GrandSlam，连接被目标或代理端口拒绝）；请检查网络、系统代理或防火墙设置。"
+                }
+                Some(TransportHint::Reset) => {
+                    "无法连接 Apple 认证服务（GrandSlam，连接被重置或中途断开）；请检查网络、系统代理或防火墙设置。"
+                }
+                None => "无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。",
+            }),
             "Failed to parse URL Bag plist"
             | "Failed to parse grandslam response plist"
             | "grandslam response missing 'Response'"
@@ -442,6 +587,21 @@ pub(crate) fn safe_error(report: &Report) -> String {
             | "Failed to update developer app ID"
             | "Failed to download provisioning profile" => {
                 Some("Apple App ID 或描述文件服务请求失败；请检查网络或稍后重试。")
+            }
+            "Failed to list developer app groups"
+            | "Failed to add developer app group"
+            | "Failed to assign developer app group" => {
+                Some("Apple 应用组（App Groups）配置失败；可尝试取消勾选 App Groups 权限后重试，或检查 Apple 开发者账号权限。")
+            }
+            "profile_app_group_missing" => {
+                Some("描述文件未包含已申请的 App Groups 应用组权限；可尝试取消勾选 App Groups 权限后重试。")
+            }
+            "Failed to request increased memory entitlement"
+            | "Failed to add increased memory entitlement" => {
+                Some("Apple 大内存权限（Increased Memory Limit）配置失败；可取消勾选大内存权限后重试。")
+            }
+            "profile_increased_memory_missing" => {
+                Some("描述文件未包含已申请的大内存权限（Increased Memory Limit）；可取消勾选大内存权限后重试。")
             }
             "Failed to create storage directory"
             | "Failed to write data to file"

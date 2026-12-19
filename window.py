@@ -50,6 +50,10 @@ class RhineWindow(QMainWindow,Operations,AuthDialogs):
             except (OSError,ValueError,UnicodeError):self.account_load_failed=True
         settings=read_settings()
         self.direct_apple=Var(settings['direct_apple'])
+        self.app_groups=Var(settings['app_groups'])
+        self.increased_memory_limit=Var(settings['increased_memory_limit'])
+        self.file_sharing=Var(settings['file_sharing'])
+        self.remove_device_limit=Var(settings['remove_device_limit'])
         self.consent=Var(False);self.auto_install=Var(False);self.device_choice=Var();self.status=Var();self.install_status=Var();self.device_status=Var()
         set_language(settings['language']);self.setWindowTitle('RhineSign');self.setWindowFlags(Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinMaxButtonsHint);self.setAttribute(Qt.WA_TranslucentBackground)
         self.app_icon=QIcon()
@@ -106,13 +110,25 @@ class RhineWindow(QMainWindow,Operations,AuthDialogs):
         box.addLayout(row(None,self.remember_check));layout.addWidget(account)
         app,box=card('应用与目标设备','02 / IPA + USB');entry=Entry();entry.setPlaceholderText(t('拖入 IPA，或点右侧选择文件'));self.ipa.bind(entry);self.entries.append(entry);self.browse=Button(t('选择 IPA…'),self.pick_ipa,icon='file');box.addLayout(row(entry,self.browse))
         entry=Entry();entry.setPlaceholderText('iPhone UDID');self.udid.bind(entry);self.entries.append(entry);self.paste=Button(t('读取设备'),self.use_device,icon='plug');box.addLayout(row(entry,self.paste));box.addWidget(label(t('勾选记住后账号密码由 Windows 加密保存在本机；验证码与登录会话不保存。'),'muted'));layout.addWidget(app)
-        self.check=Check(t('已阅读设置页的服务说明，同意本次个人签名'));self.consent.bind(self.check);layout.addWidget(self.check);self.auto=Check(t('签名完成后安装到已连接的目标 iPhone'));self.auto_install.bind(self.auto);layout.addWidget(self.auto)
+        self.check=Check(t('已阅读设置页的服务说明，同意本次个人签名'));self.consent.bind(self.check)
+        self.auto=Check(t('签名完成后安装到已连接的目标 iPhone'));self.auto_install.bind(self.auto)
+        self.app_groups_check=Check(t('赋予 App Groups 应用组权限'));self.app_groups.bind(self.app_groups_check);self.app_groups_check.toggled.connect(self.app_groups_changed)
+        self.increased_memory_check=Check(t('启用大内存权限（Increased Memory Limit）'));self.increased_memory_limit.bind(self.increased_memory_check);self.increased_memory_check.toggled.connect(self.increased_memory_changed)
+        self.file_sharing_check=Check(t('允许「文件」App 访问文档'));self.file_sharing.bind(self.file_sharing_check);self.file_sharing_check.toggled.connect(self.file_sharing_changed)
+        self.remove_device_limit_check=Check(t('移除机型限制（UISupportedDevices）'));self.remove_device_limit.bind(self.remove_device_limit_check);self.remove_device_limit_check.toggled.connect(self.remove_device_limit_changed)
+        opts=QGridLayout();opts.setHorizontalSpacing(18);opts.setVerticalSpacing(6);opts.setColumnStretch(0,1);opts.setColumnStretch(1,1)
+        opts.addWidget(self.app_groups_check,0,0);opts.addWidget(self.increased_memory_check,0,1)
+        opts.addWidget(self.file_sharing_check,1,0);opts.addWidget(self.remove_device_limit_check,1,1)
+        opts.addWidget(self.check,2,0);opts.addWidget(self.auto,2,1)
+        layout.addLayout(opts)
         self.start_button=Button(t('开始个人签名  →'),self.start,True,icon='sign');self.cancel_button=Button(t('取消任务'),self.cancel);self.cancel_button.setEnabled(False);output=Button(t('输出文件夹'),self.open_output,icon='folder');output.setObjectName('quiet');layout.addLayout(row(self.start_button,self.cancel_button,None,output))
         self.status.set(t('准备就绪'));status=label('','muted');self.status.bind(status);self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumBlockCount(180);self.log.setFixedHeight(78)
         details=Button(t('收起详情'));details.setObjectName('quiet')
         def toggle_details():
             self.log.setVisible(not self.log.isVisible());details.setText(t('收起详情')if self.log.isVisible()else t('展开详情'))
         details.clicked.connect(toggle_details);layout.addLayout(row(status,None,details));self.progress=Progress();layout.addWidget(self.progress);layout.addWidget(self.log)
+        if len(self.logs)==1 and self.logs[0] in ('等待选择 IPA。',EN['等待选择 IPA。']):
+            self.logs=[t('等待选择 IPA。')]
         for text in self.logs[-180:]:self.log.appendPlainText(text)
         layout.addStretch()
     def build_install(self):

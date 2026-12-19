@@ -34,8 +34,8 @@ subprocess.run([
 for name in ('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.txt'):
     shutil.copyfile(r / name, out / name)
 shutil.copytree(r / 'docs/screenshots', out / 'docs/screenshots', dirs_exist_ok=True)
-if (r / 'docs/release-2.0.md').is_file():
-    shutil.copyfile(r / 'docs/release-2.0.md', out / 'docs/release-2.0.md')
+for rel in sorted((r / 'docs').glob('release-*.md')):
+    shutil.copyfile(rel, out / 'docs' / rel.name)
 for f in (engine / 'license-report').glob('*'):
     shutil.copyfile(f, out / f.name)
 
@@ -54,8 +54,7 @@ for folder in ('engine/src', 'scripts', 'tests', 'assets', 'licenses', '.github/
     if (r / folder).exists():
         files += list((r / folder).rglob('*'))
 files += list(dep.rglob('*'))
-if (r / 'docs/release-2.0.md').is_file():
-    files.append(r / 'docs/release-2.0.md')
+files += sorted((r / 'docs').glob('release-*.md'))
 
 with zipfile.ZipFile(out / 'CorrespondingSource.zip', 'w', zipfile.ZIP_DEFLATED) as z:
     for f in sorted(set(files)):

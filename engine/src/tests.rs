@@ -363,5 +363,266 @@ mod tests {
             .into();
         let msg = safe_error(&ani_prov);
         assert!(msg.contains("Anisette"), "{msg}");
+        assert!(is_transient_auth_network_error(&ani_prov));
+
+        let gs_reset: Report = report!("https://gsa.apple.com/secret connection reset by peer 10054")
+            .context("Failed to send grandslam request")
+            .into();
+        let msg = safe_error(&gs_reset);
+        assert!(msg.contains("GrandSlam"), "{msg}");
+        assert!(msg.contains("连接被重置或中途断开"), "{msg}");
+        assert!(!msg.contains("gsa.apple.com"));
+        assert!(!msg.contains("secret"));
+        assert!(is_transient_auth_network_error(&gs_reset));
+
+        let gs_timeout: Report = report!("operation timed out")
+            .context("Failed to fetch URL Bag")
+            .into();
+        let msg = safe_error(&gs_timeout);
+        assert!(msg.contains("连接超时"), "{msg}");
+        assert!(is_transient_auth_network_error(&gs_timeout));
+
+        assert!(!is_transient_auth_network_error(&gs_http));
+        let auth_bad: Report =
+            report!(SideloadError::AuthWithMessage(-20101, "bad password".into())).into();
+        assert!(!is_transient_auth_network_error(&auth_bad));
+
+        let ag_err: Report = report!("secret-group-body")
+            .context("Failed to assign developer app group")
+            .into();
+        let msg = safe_error(&ag_err);
+        assert!(msg.contains("App Groups"), "{msg}");
+        assert!(!msg.contains("secret-group-body"));
+
+        let ag_missing: Report = report!("profile_app_group_missing").into();
+        let msg = safe_error(&ag_missing);
+        assert!(msg.contains("App Groups"), "{msg}");
+
+        let mem_err: Report = report!("secret-mem-response")
+            .context("Failed to add increased memory entitlement")
+            .into();
+        let msg = safe_error(&mem_err);
+        assert!(msg.contains("Increased Memory Limit"), "{msg}");
+        assert!(!msg.contains("secret-mem-response"));
+
+        let mem_missing: Report = report!("profile_increased_memory_missing").into();
+        let msg = safe_error(&mem_missing);
+        assert!(msg.contains("Increased Memory Limit"), "{msg}");
+    }
+
+    #[test]
+    fn app_group_identifier_profile_check_and_alt_sync() {
+        use apple_codesign_quick::{MachOSigningConfig, sign_macho_data};
+        use plist::Value;
+
+        assert_eq!(
+            app_group_identifier("com.test.app.TEAM123", "TEAM123", None),
+            "group.com.test.app.TEAM123"
+        );
+        assert_eq!(
+            app_group_identifier(
+                "com.kdt.livecontainer.TEAM123",
+                "TEAM123",
+                Some(&SpecialApp::SideStoreLc)
+            ),
+            "group.com.SideStore.SideStore.TEAM123"
+        );
+
+        let mut d = plist::Dictionary::new();
+        let mut e = plist::Dictionary::new();
+        e.insert(
+            "application-identifier".into(),
+            Value::String("TEAM.com.test.app.TEAM".into()),
+        );
+        e.insert(
+            "com.apple.security.application-groups".into(),
+            Value::Array(vec![Value::String("group.com.test.app.TEAM".into())]),
+        );
+        d.insert("Entitlements".into(), Value::Dictionary(e));
+        d.insert(
+            "TeamIdentifier".into(),
+            Value::Array(vec![Value::String("TEAM".into())]),
+        );
+        d.insert(
+            "ProvisionedDevices".into(),
+            Value::Array(vec![Value::String("DEVICE".into())]),
+        );
+        d.insert(
+            "DeveloperCertificates".into(),
+            Value::Array(vec![Value::Data(vec![1, 2, 3])]),
+        );
+        d.insert(
+            "ExpirationDate".into(),
+            Value::Date((SystemTime::now() + Duration::from_secs(3600)).into()),
+        );
+        assert!(profile_has_app_group(&d, "group.com.test.app.TEAM"));
+        assert!(!profile_has_app_group(&d, "group.other"));
+
+        let mut raw = b"FAKE-CMS".to_vec();
+        Value::Dictionary(d.clone()).to_writer_xml(&mut raw).unwrap();
+        raw.extend_from_slice(b"FAKE-TRAILER");
+        check_downloaded_profile_entitlements(
+            &raw,
+            "TEAM",
+            "com.test.app.TEAM",
+            "DEVICE",
+            &[1, 2, 3],
+            Some("group.com.test.app.TEAM"),
+            false,
+        )
+        .unwrap();
+        assert!(
+            check_downloaded_profile_entitlements(
+                &raw,
+                "TEAM",
+                "com.test.app.TEAM",
+                "DEVICE",
+                &[1, 2, 3],
+                Some("group.com.wrong.TEAM"),
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            check_downloaded_profile_entitlements(
+                &raw,
+                "TEAM",
+                "com.test.app.TEAM",
+                "DEVICE",
+                &[1, 2, 3],
+                Some("group.com.test.app.TEAM"),
+                true,
+            )
+            .is_err()
+        );
+
+        let mut d_mem = d.clone();
+        d_mem
+            .get_mut("Entitlements")
+            .and_then(Value::as_dictionary_mut)
+            .unwrap()
+            .insert(
+                "com.apple.developer.kernel.increased-memory-limit".into(),
+                Value::Boolean(true),
+            );
+        assert!(profile_has_increased_memory(&d_mem));
+        let mut raw_mem = b"FAKE-CMS".to_vec();
+        Value::Dictionary(d_mem.clone())
+            .to_writer_xml(&mut raw_mem)
+            .unwrap();
+        raw_mem.extend_from_slice(b"FAKE-TRAILER");
+        check_downloaded_profile_entitlements(
+            &raw_mem,
+            "TEAM",
+            "com.test.app.TEAM",
+            "DEVICE",
+            &[1, 2, 3],
+            Some("group.com.test.app.TEAM"),
+            true,
+        )
+        .unwrap();
+
+        let dirty_id = AppId {
+            app_id_id: "ID1".into(),
+            identifier: "com.test.app.TEAM".into(),
+            name: "Bad\"Name\\测试".into(),
+            features: plist::Dictionary::new(),
+            expiration_date: None,
+        };
+        assert_eq!(sanitize_app_id_for_json(&dirty_id).name, "BadName");
+        let empty_id = AppId {
+            name: "\"\\中文".into(),
+            ..dirty_id
+        };
+        assert_eq!(sanitize_app_id_for_json(&empty_id).name, "App");
+
+        // Verify signing embeds App Groups & increased-memory-limit in executable XML+DER
+        // while keeping dylibs completely free of entitlements.
+        let ent = d_mem["Entitlements"].as_dictionary().unwrap().clone();
+        let cfg = MachOSigningConfig::new("com.test.app.TEAM", "TEAM", &ent, None);
+        let signed_exe = sign_macho_data(
+            std::path::Path::new("App"),
+            &synthetic_macho(true),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(signature_guard::check(&signed_exe, "TEAM", false).unwrap(), 1);
+        assert!(
+            signed_exe
+                .windows(b"group.com.test.app.TEAM".len())
+                .any(|w| w == b"group.com.test.app.TEAM")
+        );
+        assert!(
+            signed_exe
+                .windows(b"increased-memory-limit".len())
+                .any(|w| w == b"increased-memory-limit")
+        );
+        let signed_dylib = sign_macho_data(
+            std::path::Path::new("Lib.dylib"),
+            &synthetic_macho(false),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(signature_guard::check(&signed_dylib, "TEAM", false).unwrap(), 1);
+        assert!(
+            !signed_dylib
+                .windows(b"group.com.test.app.TEAM".len())
+                .any(|w| w == b"group.com.test.app.TEAM")
+        );
+
+        // Verify sync_alt_app_groups updates only bundles that already declare ALTAppGroups.
+        let work = std::env::temp_dir().join(format!("rs-ag-sync-{}", std::process::id()));
+        let tree = work.join("tree");
+        let main = tree.join("Payload/Main.app");
+        let ext = main.join("PlugIns/Widget.appex");
+        fs::create_dir_all(&ext).unwrap();
+        let mut main_info = plist::Dictionary::new();
+        main_info.insert("CFBundleIdentifier".into(), Value::String("com.test.app.TEAM".into()));
+        main_info.insert(
+            "ALTAppGroups".into(),
+            Value::Array(vec![Value::String("group.old".into())]),
+        );
+        plist::to_file_binary(main.join("Info.plist"), &main_info).unwrap();
+        let mut ext_info = plist::Dictionary::new();
+        ext_info.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.test.app.TEAM.widget".into()),
+        );
+        plist::to_file_binary(ext.join("Info.plist"), &ext_info).unwrap();
+        let mut app = Application::new(main.clone()).unwrap();
+        sync_alt_app_groups(&mut app, "group.com.test.app.TEAM").unwrap();
+        let reloaded_main: plist::Dictionary = plist::from_file(main.join("Info.plist")).unwrap();
+        assert_eq!(
+            reloaded_main["ALTAppGroups"].as_array().unwrap()[0].as_string(),
+            Some("group.com.test.app.TEAM")
+        );
+        let reloaded_ext: plist::Dictionary = plist::from_file(ext.join("Info.plist")).unwrap();
+        assert!(!reloaded_ext.contains_key("ALTAppGroups"));
+
+        // Verify apply_info_options writes file sharing keys & removes UISupportedDevices without touching protected keys.
+        let mut main_info2 = reloaded_main.clone();
+        main_info2.insert("LSSupportsGameMode".into(), Value::Boolean(true));
+        main_info2.insert(
+            "UISupportedDevices".into(),
+            Value::Array(vec![Value::String("iPhone16,2".into())]),
+        );
+        plist::to_file_binary(main.join("Info.plist"), &main_info2).unwrap();
+        pack_signed(&tree, &work.join("before_opts.ipa")).unwrap();
+        let mut app2 = Application::new(main.clone()).unwrap();
+        apply_info_options(&mut app2, true, true).unwrap();
+        let after_info: plist::Dictionary = plist::from_file(main.join("Info.plist")).unwrap();
+        assert_eq!(after_info.get("UIFileSharingEnabled").and_then(Value::as_boolean), Some(true));
+        assert_eq!(
+            after_info
+                .get("LSSupportsOpeningDocumentsInPlace")
+                .and_then(Value::as_boolean),
+            Some(true)
+        );
+        assert!(!after_info.contains_key("UISupportedDevices"));
+        assert_eq!(after_info.get("LSSupportsGameMode").and_then(Value::as_boolean), Some(true));
+        pack_signed(&tree, &work.join("after_opts.ipa")).unwrap();
+        verify_resources(&work.join("before_opts.ipa"), &work.join("after_opts.ipa")).unwrap();
+
+        fs::remove_dir_all(work).unwrap();
     }
 }

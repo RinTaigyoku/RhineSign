@@ -2,9 +2,18 @@
 use isideload::dev::certificates::DevelopmentCertificate;
 use isideload::{
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
-    dev::developer_session::{AppIdsApi, DeveloperDeviceType, DeveloperSession, DevicesApi, TeamsApi},
+    dev::{
+        app_ids::AppId,
+        developer_session::{
+            AppGroupsApi, AppIdsApi, DeveloperDeviceType, DeveloperSession, DevicesApi, TeamsApi,
+        },
+        teams::DeveloperTeam,
+    },
     sideload::{
-        application::Application, builder::MaxCertsBehavior, cert_identity::CertificateIdentity, sign,
+        application::{Application, SpecialApp},
+        builder::MaxCertsBehavior,
+        cert_identity::CertificateIdentity,
+        sign,
     },
     util::{callbacks::MaxCertsCallbackBox, storage::SideloadingStorage},
 };
@@ -25,6 +34,10 @@ mod shared;
 mod signature_guard;
 use shared::*;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -34,6 +47,14 @@ struct Config {
     ipa: PathBuf,
     work_dir: PathBuf,
     consent: bool,
+    #[serde(default = "default_true")]
+    app_groups: bool,
+    #[serde(default)]
+    increased_memory_limit: bool,
+    #[serde(default)]
+    file_sharing: bool,
+    #[serde(default)]
+    remove_device_limit: bool,
 }
 impl Drop for Config {
     fn drop(&mut self) {
@@ -99,7 +120,12 @@ fn prepare_ids(app: &mut Application, old: &str, bundle: &str) -> Result<Vec<Str
     app.bundle.write_info()?;
     Ok(ids)
 }
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static TWO_FACTOR_ENTERED: AtomicBool = AtomicBool::new(false);
+
 async fn two_factor(p: TwoFactorCallbackParams) -> Result<TwoFactorCallbackResponse, Report> {
+    TWO_FACTOR_ENTERED.store(true, Ordering::SeqCst);
     let numbers: Vec<_> = p
         .numbers
         .iter()
@@ -108,6 +134,34 @@ async fn two_factor(p: TwoFactorCallbackParams) -> Result<TwoFactorCallbackRespo
     let answer = ask("code", json!({"sms":p.sms,"numbers":numbers}))?;
     parse_code(answer.get("value").and_then(Value::as_str).unwrap_or("q"))
         .ok_or_else(|| report!("invalid_code").into())
+}
+
+async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, Report> {
+    const MAX_ATTEMPTS: usize = 3;
+    TWO_FACTOR_ENTERED.store(false, Ordering::SeqCst);
+    for attempt in 1..=MAX_ATTEMPTS {
+        match AppleAccount::builder(email)
+            .err_429_retries(Some(2))
+            .login(password, two_factor)
+            .await
+        {
+            Ok(account) => return Ok(account),
+            Err(err)
+                if attempt < MAX_ATTEMPTS
+                    && !TWO_FACTOR_ENTERED.load(Ordering::SeqCst)
+                    && is_transient_auth_network_error(&err) =>
+            {
+                match attempt {
+                    1 => stage("连接 Apple 认证服务出现波动，正在自动重试（第 2/3 次）"),
+                    _ => stage("连接 Apple 认证服务出现波动，正在自动重试（第 3/3 次）"),
+                }
+                let delay_ms = if attempt == 1 { 1500 } else { 2500 };
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!()
 }
 fn approved_replacement(
     reply: &Value,
@@ -148,6 +202,89 @@ async fn max_certs(certs: Vec<DevelopmentCertificate>) -> Result<Option<Vec<Stri
     }
     Ok(selected)
 }
+fn app_group_identifier(bundle: &str, team_id: &str, special: Option<&SpecialApp>) -> String {
+    if matches!(special, Some(SpecialApp::SideStoreLc)) {
+        format!("group.com.SideStore.SideStore.{team_id}")
+    } else {
+        format!("group.{bundle}")
+    }
+}
+
+fn sync_alt_app_groups(app: &mut Application, group_id: &str) -> Result<(), Report> {
+    let value = plist::Value::Array(vec![plist::Value::String(group_id.to_owned())]);
+    if app.bundle.app_info.contains_key("ALTAppGroups") {
+        app.bundle.app_info.insert("ALTAppGroups".into(), value.clone());
+        app.bundle.write_info()?;
+    }
+    for ext in app.bundle.app_extensions_mut() {
+        if ext.app_info.contains_key("ALTAppGroups") {
+            ext.app_info.insert("ALTAppGroups".into(), value.clone());
+            ext.write_info()?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_info_options(
+    app: &mut Application,
+    file_sharing: bool,
+    remove_device_limit: bool,
+) -> Result<(), Report> {
+    let mut changed = false;
+    if file_sharing {
+        app.bundle
+            .app_info
+            .insert("UIFileSharingEnabled".into(), plist::Value::Boolean(true));
+        app.bundle.app_info.insert(
+            "LSSupportsOpeningDocumentsInPlace".into(),
+            plist::Value::Boolean(true),
+        );
+        changed = true;
+    }
+    if remove_device_limit && app.bundle.app_info.remove("UISupportedDevices").is_some() {
+        changed = true;
+    }
+    if changed {
+        app.bundle.write_info()?;
+    }
+    Ok(())
+}
+
+fn sanitize_app_id_for_json(app_id: &AppId) -> AppId {
+    let mut cleaned = app_id.clone();
+    let safe_name: String = cleaned
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .collect();
+    cleaned.name = if safe_name.trim().is_empty() {
+        "App".to_owned()
+    } else {
+        safe_name.trim().to_owned()
+    };
+    cleaned
+}
+
+async fn ensure_app_id_group_feature(
+    session: &mut DeveloperSession,
+    team: &DeveloperTeam,
+    app_id: &mut AppId,
+) -> Result<(), Report> {
+    let enabled = app_id
+        .features
+        .get("APG3427HIY")
+        .and_then(plist::Value::as_boolean)
+        .unwrap_or(false);
+    if !enabled {
+        let mut features = plist::Dictionary::new();
+        features.insert("APG3427HIY".into(), plist::Value::Boolean(true));
+        *app_id = session
+            .update_app_id(team, app_id, features, DeveloperDeviceType::Ios)
+            .await?;
+    }
+    Ok(())
+}
+
 fn check_quota(missing: usize, available: Option<i64>) -> Result<(), Report> {
     if let Some(remaining) = available.filter(|n| *n >= 0 && missing > *n as usize) {
         event("quota", json!({"needed":missing,"available":remaining}));
@@ -168,9 +305,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     stage("Apple ID 登录 / 获取 Session（最多 180 秒）");
     let mut account = tokio::time::timeout(
         Duration::from_secs(180),
-        AppleAccount::builder(&c.email)
-            .err_429_retries(Some(2))
-            .login(&c.password, two_factor),
+        login_with_retry(&c.email, &c.password),
     )
     .await
     .map_err(|_| report!("auth_timeout"))??;
@@ -207,6 +342,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     if !valid_bundle(&bundle) {
         bail!("invalid_bundle");
     }
+    let special = app.get_special_app();
     let requested = prepare_ids(&mut app, &source_bundle, &bundle)?;
     let ids = session.list_app_ids(team, DeveloperDeviceType::Ios).await?;
     let missing = requested
@@ -230,48 +366,96 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     session
         .ensure_device_registered(team, "RhineSign iPhone", &c.udid, DeveloperDeviceType::Ios)
         .await?;
+    let mut registered_ids = Vec::with_capacity(requested.len());
+    for id in &requested {
+        let app_id = if let Some(a) = ids.app_ids.iter().find(|a| a.identifier == *id) {
+            a.clone()
+        } else {
+            session
+                .add_app_id(team, &format!("RhineSign {id}"), id, DeveloperDeviceType::Ios)
+                .await?
+        };
+        registered_ids.push(app_id);
+    }
+    let expected_group = if c.app_groups {
+        stage("配置 App Groups 应用组权限");
+        let group_id = app_group_identifier(&bundle, &team.team_id, special.as_ref());
+        let raw_name = app.main_app_name().unwrap_or_else(|_| "RhineSign".into());
+        let group_name: String = raw_name.chars().take(48).collect();
+        let app_group = session
+            .ensure_app_group(team, &group_name, &group_id, DeveloperDeviceType::Ios)
+            .await?;
+        for app_id in &mut registered_ids {
+            ensure_app_id_group_feature(&mut session, team, app_id).await?;
+            session
+                .assign_app_group(team, &app_group, app_id, DeveloperDeviceType::Ios)
+                .await?;
+        }
+        sync_alt_app_groups(&mut app, &group_id)?;
+        Some(group_id)
+    } else {
+        None
+    };
+    apply_info_options(&mut app, c.file_sharing, c.remove_device_limit)?;
+    if c.increased_memory_limit {
+        stage("配置大内存权限（Increased Memory Limit）");
+        for (i, app_id) in registered_ids.iter().enumerate() {
+            let safe_app_id = sanitize_app_id_for_json(app_id);
+            if i == 0 {
+                session
+                    .add_increased_memory_limit(team, &safe_app_id)
+                    .await?;
+            } else {
+                // App extensions have separate iOS memory limits; try best-effort without failing the main app.
+                let _ = session
+                    .add_increased_memory_limit(team, &safe_app_id)
+                    .await;
+            }
+        }
+    }
     let cert_der = identity.certificate.to_der()?;
     let mut main_profile = None;
     let mut extra = Vec::new();
-    for (i, id) in requested.iter().enumerate() {
-        let created;
-        let app_id = if let Some(a) = ids.app_ids.iter().find(|a| a.identifier == *id) {
-            a
-        } else {
-            created = session
-                .add_app_id(team, &format!("RhineSign {id}"), id, DeveloperDeviceType::Ios)
-                .await?;
-            &created
-        };
+    for (i, (id, app_id)) in requested.iter().zip(registered_ids.iter()).enumerate() {
         let signed = session
             .download_team_provisioning_profile(team, app_id, DeveloperDeviceType::Ios)
             .await?;
-        check_downloaded_profile(
+        check_downloaded_profile_entitlements(
             signed.encoded_profile.as_ref(),
             &team.team_id,
             id,
             &c.udid,
             &cert_der,
+            expected_group.as_deref(),
+            i == 0 && c.increased_memory_limit,
         )?;
         if i == 0 {
             main_profile = Some(signed);
         } else {
             let parsed =
                 apple_codesign_quick::ProvisioningProfile::parse(signed.encoded_profile.as_ref())?;
-            if !profile_matches(parsed.plist(), &team.team_id, id, &c.udid, &cert_der) {
+            if !profile_matches(parsed.plist(), &team.team_id, id, &c.udid, &cert_der)
+                || expected_group
+                    .as_deref()
+                    .is_some_and(|g| !profile_has_app_group(parsed.plist(), g))
+            {
                 bail!("profile_association_or_expiry_mismatch");
             }
             extra.push((id.clone(), signed, parsed.entitlements().clone()));
         }
     }
     let profile = main_profile.ok_or_else(|| report!("profile_association_or_expiry_mismatch"))?;
+    let sign_special = match special {
+        Some(SpecialApp::LiveContainer) | Some(SpecialApp::SideStoreLc) => special,
+        _ => None,
+    };
     stage("签名主程序、应用扩展与内置动态库");
     sign::sign(
         &mut app,
         &identity,
         &profile,
         &mut extra,
-        &None,
+        &sign_special,
         team,
         Some(|p: f32| async move {
             event("progress", json!({"value":(p*100.0).clamp(0.0,100.0)}));
@@ -287,13 +471,29 @@ async fn run(c: &mut Config) -> Result<(), Report> {
         .ok_or_else(|| report!("missing_executable"))?;
     signature_guard::bundle(&app.bundle.bundle_dir, executable, &team.team_id)?;
     let main_embedded = fs::read(app.bundle.bundle_dir.join("embedded.mobileprovision"))?;
-    check_downloaded_profile(&main_embedded, &team.team_id, &bundle, &c.udid, &cert_der)?;
+    check_downloaded_profile_entitlements(
+        &main_embedded,
+        &team.team_id,
+        &bundle,
+        &c.udid,
+        &cert_der,
+        expected_group.as_deref(),
+        c.increased_memory_limit,
+    )?;
     for ext in app.bundle.app_extensions() {
         let id = ext
             .bundle_identifier()
             .ok_or_else(|| report!("invalid_extension_id"))?;
         let embedded = fs::read(ext.bundle_dir.join("embedded.mobileprovision"))?;
-        check_downloaded_profile(&embedded, &team.team_id, id, &c.udid, &cert_der)?;
+        check_downloaded_profile_entitlements(
+            &embedded,
+            &team.team_id,
+            id,
+            &c.udid,
+            &cert_der,
+            expected_group.as_deref(),
+            false,
+        )?;
     }
     let payload = app
         .bundle
@@ -331,7 +531,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
         let _ = fs::remove_file(&partial);
     }
     packed?;
-    event("done", json!({"path":output,"bundle":bundle}));
+    event("done", json!({"path":output,"bundle":bundle,"app_group":expected_group,"increased_memory_limit":c.increased_memory_limit}));
     Ok(())
 }
 fn main() {

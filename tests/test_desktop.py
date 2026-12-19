@@ -146,11 +146,13 @@ class DesktopTests(unittest.TestCase):
         import operations
         with tempfile.TemporaryDirectory()as folder:
             cfg=Path(folder)/'settings.json'
-            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':True})
-            operations.save_settings(lang='en',direct_apple=False,path=cfg)
-            self.assertEqual(operations.read_settings(cfg),{'language':'en','direct_apple':False})
+            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':True,'app_groups':True,'increased_memory_limit':False,'file_sharing':False,'remove_device_limit':False})
+            operations.save_settings(lang='en',direct_apple=False,app_groups=False,increased_memory_limit=True,file_sharing=True,remove_device_limit=True,path=cfg)
+            self.assertEqual(operations.read_settings(cfg),{'language':'en','direct_apple':False,'app_groups':False,'increased_memory_limit':True,'file_sharing':True,'remove_device_limit':True})
             operations.save_settings(lang='zh',path=cfg)
-            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':False})
+            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':False,'app_groups':False,'increased_memory_limit':True,'file_sharing':True,'remove_device_limit':True})
+            operations.save_settings(app_groups=True,increased_memory_limit=False,file_sharing=False,remove_device_limit=False,path=cfg)
+            self.assertEqual(operations.read_settings(cfg),{'language':'zh','direct_apple':False,'app_groups':True,'increased_memory_limit':False,'file_sharing':False,'remove_device_limit':False})
         env_on=operations.child_env('--gui',direct_apple=True)
         self.assertIn('.apple.com',env_on['NO_PROXY'])
         self.assertIn('apple.com',env_on['NO_PROXY'])
@@ -182,6 +184,91 @@ class DesktopTests(unittest.TestCase):
             root.direct_apple.set(True);root.email.set('after@example.invalid');app.processEvents()
             self.assertTrue(root.direct_apple_check.isChecked())
             self.assertTrue(any(e.text()=='after@example.invalid'for e in root.entries))
+        finally:root.close();app.processEvents()
+
+    def test_system_proxy_detection_and_grandslam_route_fallback(self):
+        import operations, window
+        from unittest.mock import patch
+        self.assertTrue(operations.has_system_proxy(base_env={'HTTPS_PROXY':'http://127.0.0.1:7890'}))
+        self.assertTrue(operations.has_system_proxy(base_env={'all_proxy':'socks5://127.0.0.1:7890'}))
+        with patch.object(operations.os,'name','posix'):
+            self.assertFalse(operations.has_system_proxy(base_env={}))
+        app=window.create_application();root=window.RhineWindow(preview=True)
+        try:
+            with tempfile.TemporaryDirectory()as folder:
+                ipa=Path(folder)/'synthetic.ipa';ipa.write_bytes(b'synthetic')
+                root.email.set('user@example.invalid');root.password.set('synthetic-password')
+                root.udid.set('00008150-0000000000000000');root.ipa.set(str(ipa));root.direct_apple.set(True)
+                dummy=object();launches=[]
+                def fake_launch(command,config,direct_override=None):
+                    launches.append((command,direct_override))
+                    root.operation=command;root.child=dummy;root.running=True;root.finished=False;root.cancel_requested=False
+                    return True
+                root.launch=fake_launch
+                root.launch_signing('user@example.invalid','synthetic-password','00008150-0000000000000000',str(ipa),False)
+                self.assertEqual(launches,[('--gui',None)])
+                with patch('operations.has_system_proxy',return_value=True), patch('operations.messagebox.showerror') as errbox:
+                    root.events.put({'type':'error','data':{'message':'无法连接 Apple 认证服务（GrandSlam，连接被重置或中途断开）；请检查网络、系统代理或防火墙设置。'},'channel':'main','process':dummy})
+                    root.events.put({'type':'exit','data':1,'channel':'main','process':dummy})
+                    root.poll();app.processEvents()
+                    errbox.assert_not_called()
+                    self.assertEqual(launches,[('--gui',None),('--gui',False)])
+                    self.assertTrue(root._sign_fallback_used)
+                    root.events.put({'type':'error','data':{'message':'无法连接 Apple 认证服务（GrandSlam，连接超时）；请检查网络、系统代理或防火墙设置。'},'channel':'main','process':dummy})
+                    root.events.put({'type':'exit','data':1,'channel':'main','process':dummy})
+                    root.poll();app.processEvents()
+                    errbox.assert_called_once()
+                    self.assertEqual(len(launches),2)
+        finally:root.close();app.processEvents()
+
+    def test_app_groups_toggle_config_and_done_log(self):
+        import window
+        from unittest.mock import patch
+        app=window.create_application();root=window.RhineWindow(preview=True)
+        try:
+            self.assertTrue(root.app_groups.get())
+            self.assertTrue(root.app_groups_check.isChecked())
+            self.assertFalse(root.increased_memory_limit.get())
+            self.assertFalse(root.increased_memory_check.isChecked())
+            self.assertFalse(root.file_sharing.get())
+            self.assertFalse(root.remove_device_limit.get())
+            with tempfile.TemporaryDirectory()as folder:
+                ipa=Path(folder)/'synthetic.ipa';ipa.write_bytes(b'synthetic')
+                root.email.set('user@example.invalid');root.password.set('synthetic-password')
+                root.udid.set('00008150-0000000000000000');root.ipa.set(str(ipa));root.consent.set(True)
+                captured=[]
+                root.launch=lambda command,config:captured.append((command,dict(config)))or True
+                root.start()
+                self.assertEqual(captured[-1][0],'--gui')
+                self.assertIs(captured[-1][1]['app_groups'],True)
+                self.assertIs(captured[-1][1]['increased_memory_limit'],False)
+                self.assertIs(captured[-1][1]['file_sharing'],False)
+                self.assertIs(captured[-1][1]['remove_device_limit'],False)
+                root.app_groups.set(False);root.increased_memory_limit.set(True)
+                root.file_sharing.set(True);root.remove_device_limit.set(True);app.processEvents()
+                self.assertFalse(root.app_groups_check.isChecked())
+                self.assertTrue(root.increased_memory_check.isChecked())
+                self.assertTrue(root.file_sharing_check.isChecked())
+                self.assertTrue(root.remove_device_limit_check.isChecked())
+                root.start()
+                self.assertIs(captured[-1][1]['app_groups'],False)
+                self.assertIs(captured[-1][1]['increased_memory_limit'],True)
+                self.assertIs(captured[-1][1]['file_sharing'],True)
+                self.assertIs(captured[-1][1]['remove_device_limit'],True)
+                root.switch_language();app.processEvents()
+                self.assertEqual(root.logs[0],i18n.EN['等待选择 IPA。'])
+                self.assertFalse(root.app_groups_check.isChecked())
+                self.assertTrue(root.increased_memory_check.isChecked())
+                self.assertTrue(root.file_sharing_check.isChecked())
+                self.assertTrue(root.remove_device_limit_check.isChecked())
+                dummy=object();root.child=dummy;root.running=True;root.finished=False;root.cancel_requested=False
+                with patch('operations.messagebox.showinfo'):
+                    root.events.put({'type':'done','data':{'path':str(ipa),'bundle':'com.test.app.TEAM','app_group':'group.com.test.app.TEAM','increased_memory_limit':True},'channel':'main','process':dummy})
+                    root.events.put({'type':'exit','data':0,'channel':'main','process':dummy})
+                    root.poll();app.processEvents()
+                self.assertFalse(root.running)
+                self.assertTrue(any('group.com.test.app.TEAM' in line for line in root.logs))
+                self.assertTrue(any('Increased Memory Limit' in line for line in root.logs))
         finally:root.close();app.processEvents()
 
 if __name__=='__main__':unittest.main()
