@@ -174,6 +174,7 @@ EN.update({
     "Apple 认证服务持续返回 HTTP 503；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）后重试。": "Apple authentication repeatedly returned HTTP 503. A VPN TUN/Fake-IP adapter is intercepting Apple domains; disable TUN mode or switch nodes and retry.",
     "无法连接 Apple 认证服务（GrandSlam）；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）后重试。": "Could not reach Apple authentication service (GrandSlam). A VPN TUN/Fake-IP adapter is intercepting Apple domains; disable TUN mode or switch nodes and retry.",
     "主认证辅助服务连接波动，正在切换备用节点重试": "Primary Anisette server hiccup; switching to backup node and retrying",
+    "已自动省略嵌套 Apple Watch 应用（不影响主应用与原 IPA）": "Embedded Apple Watch app automatically omitted (main app and original IPA unaffected)",
     "Apple 认证服务返回 HTTP 错误（常见于代理节点触发 429 限流或 503）；请切换代理或直连 Apple 域名后重试。": "Apple authentication returned an HTTP error (often HTTP 429/503 on shared proxy nodes). Switch proxy or bypass Apple domains and retry.",
     "无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。": "Could not reach Apple authentication service (GrandSlam). Check your network, system proxy or firewall.",
     "无法连接 Apple 认证服务（GrandSlam，连接超时）；请检查网络、系统代理或防火墙设置。": "Could not reach Apple authentication service (GrandSlam: timed out). Check your network, system proxy or firewall.",

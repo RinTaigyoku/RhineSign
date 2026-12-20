@@ -4,17 +4,21 @@ use super::{Application, ask, valid_bundle};
 use rootcause::prelude::*;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 use zip::ZipArchive;
 
+const IO_BUF_SIZE: usize = 256 * 1024;
+
 pub(crate) struct Plan {
-    zip: ZipArchive<File>,
+    zip: ZipArchive<BufReader<File>>,
     pub id: String,
-    pub root: String,
+    main_local_dir: PathBuf,
+    local_paths: HashMap<String, PathBuf>,
+    pub watch_dirs: BTreeSet<String>,
     pub extensions: BTreeSet<String>,
     pub libraries: usize,
     pub frameworks: usize,
@@ -45,6 +49,7 @@ fn windows_component(part: &str) -> Result<String, Report> {
                     c,
                     '\\' | '/'
                         | ':'
+                        | '\u{f000}'
                         | '\u{f02a}'
                         | '\u{f03f}'
                         | '\u{f03c}'
@@ -82,7 +87,10 @@ fn local_path(name: &str) -> Result<PathBuf, Report> {
         .map(windows_component)
         .collect()
 }
-pub(crate) fn info(zip: &mut ZipArchive<File>, name: &str) -> Result<plist::Dictionary, Report> {
+pub(crate) fn info<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    name: &str,
+) -> Result<plist::Dictionary, Report> {
     let f = zip.by_name(name)?;
     if f.size() > 8 * 1024 * 1024 {
         bail!("info_plist_too_large");
@@ -96,9 +104,12 @@ pub(crate) fn info(zip: &mut ZipArchive<File>, name: &str) -> Result<plist::Dict
 }
 impl Plan {
     pub fn inspect(input: &Path) -> Result<Self, Report> {
-        let mut zip = ZipArchive::new(File::open(input)?)?;
-        let mut seen = HashSet::new();
+        let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_SIZE, File::open(input)?))?;
+        let mut exact_files = HashSet::new();
+        let mut case_aliases: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        let mut local_paths = HashMap::new();
         let mut roots = BTreeSet::new();
+        let mut watch_dirs = BTreeSet::new();
         let mut extensions = BTreeSet::new();
         let mut frameworks = 0;
         let mut libraries = 0;
@@ -114,14 +125,39 @@ impl Plan {
             {
                 bail!("invalid_ipa_archive");
             }
-            let path = local_path(n)?;
-            if n.starts_with("Payload/") && n.split('/').skip(2).any(|part| part.ends_with(".app")) {
-                bail!("unsupported_extension_layout");
-            }
-            if !seen.insert(path.to_string_lossy().to_lowercase()) {
+            let trimmed = n.strip_suffix('/').unwrap_or(n);
+            if !f.is_dir() && !exact_files.insert(trimmed.to_owned()) {
                 bail!("archive_path_collision");
             }
-            if n.contains(['*', '?', '<', '>', '|', '"']) {
+            let mut path = PathBuf::new();
+            let mut parent_key = String::new();
+            let mut collided_in_path = false;
+            for part in trimmed.split('/') {
+                let sanitized = windows_component(part)?;
+                let lower = sanitized.to_lowercase();
+                let entry = case_aliases
+                    .entry((parent_key.clone(), lower))
+                    .or_default();
+                let alias = if let Some((_, existing)) = entry.iter().find(|(orig, _)| *orig == sanitized) {
+                    existing.clone()
+                } else {
+                    let assigned = if entry.is_empty() {
+                        sanitized.clone()
+                    } else {
+                        collided_in_path = true;
+                        format!("{sanitized}{}", "\u{f000}".repeat(entry.len()))
+                    };
+                    entry.push((sanitized, assigned.clone()));
+                    assigned
+                };
+                if !parent_key.is_empty() {
+                    parent_key.push('/');
+                }
+                parent_key.push_str(&alias.to_lowercase());
+                path.push(&alias);
+            }
+            local_paths.insert(n.to_owned(), path);
+            if n.contains(['*', '?', '<', '>', '|', '"']) || collided_in_path {
                 mapped += 1;
             }
             total = total
@@ -130,6 +166,21 @@ impl Plan {
             let parts: Vec<_> = n.trim_end_matches('/').split('/').collect();
             if parts.len() >= 2 && parts[0] == "Payload" && parts[1].ends_with(".app") {
                 roots.insert(format!("Payload/{}/", parts[1]));
+            }
+            // Automatically detect and omit embedded Apple Watch companion apps (Payload/*.app/Watch/*)
+            // because free personal signing cannot provision watchOS companion targets.
+            if parts.len() >= 3
+                && parts[0] == "Payload"
+                && parts[1].ends_with(".app")
+                && (parts.len() > 3 || f.is_dir())
+                && (parts[2].eq_ignore_ascii_case("Watch")
+                    || parts[2].eq_ignore_ascii_case("WatchPlaceholder"))
+            {
+                watch_dirs.insert(format!("Payload/{}/{}/", parts[1], parts[2]));
+                continue;
+            }
+            if n.starts_with("Payload/") && n.split('/').skip(2).any(|part| part.ends_with(".app")) {
+                bail!("unsupported_extension_layout");
             }
             for (i, part) in parts.iter().enumerate() {
                 if part.ends_with(".appex") {
@@ -170,7 +221,12 @@ impl Plan {
             bail!("ipa_main_app_ambiguous");
         }
         let root = roots.into_iter().next().unwrap();
-        let main = info(&mut zip, &format!("{root}Info.plist"))?;
+        let main_info_key = format!("{root}Info.plist");
+        let main_local_dir = local_paths
+            .get(&main_info_key)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or(local_path(&root)?);
+        let main = info(&mut zip, &main_info_key)?;
         let id = main
             .get("CFBundleIdentifier")
             .and_then(|v| v.as_string())
@@ -181,9 +237,24 @@ impl Plan {
         }
         let mut ids = HashSet::new();
         for n in &code_info {
+            if local_paths
+                .get(n)
+                .is_some_and(|p| p.to_string_lossy().contains('\u{f000}'))
+            {
+                bail!("archive_path_collision");
+            }
             let d = info(&mut zip, n)?;
             if let Some(exe) = d.get("CFBundleExecutable").and_then(|v| v.as_string()) {
                 executable_name(exe)?;
+                if let Some((dir, _)) = n.rsplit_once('/') {
+                    let exe_entry = format!("{dir}/{exe}");
+                    if local_paths
+                        .get(&exe_entry)
+                        .is_some_and(|p| p.to_string_lossy().contains('\u{f000}'))
+                    {
+                        bail!("archive_path_collision");
+                    }
+                }
             }
             if n.ends_with(".appex/Info.plist") {
                 let ext = d
@@ -207,7 +278,9 @@ impl Plan {
         Ok(Self {
             zip,
             id,
-            root,
+            main_local_dir,
+            local_paths,
+            watch_dirs,
             extensions,
             libraries,
             frameworks,
@@ -229,33 +302,81 @@ impl Plan {
         }
     }
     pub fn omitted(&self, omit: bool) -> BTreeSet<String> {
+        let mut out = self.watch_dirs.clone();
         if omit {
-            self.extensions.clone()
-        } else {
-            BTreeSet::new()
+            out.extend(self.extensions.iter().cloned());
         }
+        out
     }
-    pub fn extract(mut self, work: &Path, omit: bool) -> Result<Application, Report> {
+    pub fn extract(self, work: &Path, omit: bool) -> Result<Application, Report> {
+        self.extract_with_progress(work, omit, |_| {})
+    }
+    pub fn extract_with_progress<F: FnMut(f64)>(
+        mut self,
+        work: &Path,
+        omit: bool,
+        mut on_progress: F,
+    ) -> Result<Application, Report> {
         let root = work.join("ipa-tree");
         fs::create_dir(&root)?;
         let excluded = self.omitted(omit);
+        let mut total_bytes = 0u64;
+        for i in 0..self.zip.len() {
+            let f = self.zip.by_index(i)?;
+            if !f.is_dir() && !excluded.iter().any(|x| f.name().starts_with(x)) {
+                total_bytes = total_bytes.saturating_add(f.size());
+            }
+        }
+        let mut extracted_bytes = 0u64;
+        let mut last_step = 0u64;
+        let mut buf = vec![0u8; IO_BUF_SIZE];
         for i in 0..self.zip.len() {
             let mut f = self.zip.by_index(i)?;
             if f.is_dir() || excluded.iter().any(|x| f.name().starts_with(x)) {
                 continue;
             }
-            let file = root.join(local_path(f.name())?);
+            let rel = self
+                .local_paths
+                .get(f.name())
+                .ok_or_else(|| report!("invalid_ipa_archive"))?;
+            let file = root.join(rel);
             fs::create_dir_all(file.parent().ok_or_else(|| report!("invalid_ipa_archive"))?)?;
-            let mut out = OpenOptions::new().create_new(true).write(true).open(file)?;
+            let raw_out = OpenOptions::new().create_new(true).write(true).open(file)?;
+            let mut out = BufWriter::with_capacity(IO_BUF_SIZE, raw_out);
             let expected = f.size();
-            if io::copy(&mut (&mut f).take(expected.saturating_add(1)), &mut out)? != expected {
+            let mut written = 0u64;
+            let limit = expected.saturating_add(1);
+            loop {
+                let to_read = ((limit - written) as usize).min(buf.len());
+                if to_read == 0 {
+                    break;
+                }
+                let n = f.read(&mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                written += n as u64;
+            }
+            out.flush()?;
+            if written != expected {
                 bail!("invalid_ipa_archive");
             }
+            extracted_bytes = extracted_bytes.saturating_add(written);
+            if total_bytes > 0 {
+                let step = extracted_bytes.saturating_mul(40) / total_bytes;
+                if step > last_step {
+                    last_step = step;
+                    on_progress((extracted_bytes as f64 / total_bytes as f64).min(1.0));
+                }
+            }
         }
-        let path = root.join(local_path(&self.root)?);
+        on_progress(1.0);
+        let path = root.join(&self.main_local_dir);
         let app = Application::new(path)?;
+        let expected_exts = if omit { 0 } else { self.extensions.len() };
         if app.main_bundle_id()? != self.id
-            || app.bundle.app_extensions().len() != self.extensions.len() - excluded.len()
+            || app.bundle.app_extensions().len() != expected_exts
         {
             bail!("unsupported_extension_layout");
         }

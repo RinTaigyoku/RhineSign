@@ -39,7 +39,7 @@ class Configurable:
 
 class Button(QPushButton,Configurable):
     def __init__(self,text,action=None,primary=False,icon=None):
-        super().__init__(text);self.setCursor(__import__('PySide6.QtCore',fromlist=['Qt']).Qt.PointingHandCursor)
+        super().__init__(text);self.setCursor(Qt.PointingHandCursor)
         if action:self.clicked.connect(action)
         if primary:self.setObjectName('primary')
         if icon:self.setIcon(button_icon(icon,primary));self.setIconSize(QSize(18,18))

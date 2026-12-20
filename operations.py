@@ -51,8 +51,11 @@ def save_settings(lang=None, direct_apple=None, app_groups=None, increased_memor
         'remove_device_limit': remove_device_limit if isinstance(remove_device_limit, bool) else current['remove_device_limit'],
     }
     temp = path.with_suffix('.json.tmp')
-    temp.write_text(json.dumps(payload, ensure_ascii=False), 'utf8')
-    os.replace(temp, path)
+    try:
+        temp.write_text(json.dumps(payload, ensure_ascii=False), 'utf8')
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 def engine_path():
     return BUNDLE / 'engine' / 'rhinesign-engine.exe'
@@ -112,7 +115,14 @@ def cleanup_workspace(path, pid, base=BASE):
     if path.resolve().parent != folder.resolve() or not re.fullmatch('run-' + str(pid) + '-\\d+', path.name):
         return
     if path.is_dir():
-        shutil.rmtree(path)
+        for attempt in range(3):
+            try:
+                shutil.rmtree(path)
+                break
+            except OSError:
+                if attempt == 2 or not path.exists():
+                    raise
+                time.sleep(0.12)
 
 class EngineEvents(QObject):
     """One queued GUI wake-up per burst; never merge progress across a prompt or stage."""
@@ -616,7 +626,11 @@ class Operations:
                         and not self.cancel_requested
                         and not getattr(self, '_sign_fallback_used', False)
                         and getattr(self, '_sign_fallback_params', None)
-                        and raw_msg.startswith('无法连接 Apple 认证服务（GrandSlam')
+                        and raw_msg.startswith((
+                            '无法连接 Apple 认证服务（GrandSlam',
+                            'Apple 认证服务返回 HTTP 错误',
+                            'Apple 认证服务持续返回 HTTP 503',
+                        ))
                         and has_system_proxy()
                     ):
                         next_direct = not getattr(self, '_sign_direct_used', True)

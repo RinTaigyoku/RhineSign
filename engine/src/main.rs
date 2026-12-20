@@ -307,17 +307,26 @@ fn check_quota(missing: usize, available: Option<i64>) -> Result<(), Report> {
     }
     Ok(())
 }
+fn progress(value: f64) {
+    event("progress", json!({"value": value.clamp(0.0, 100.0)}));
+}
 async fn run(c: &mut Config) -> Result<(), Report> {
     stage("检查所选 IPA 的主程序与包名");
+    progress(2.0);
     let plan = archive::Plan::inspect(&c.ipa)?;
     let source_bundle = plan.id.clone();
+    if !plan.watch_dirs.is_empty() {
+        stage("已自动省略嵌套 Apple Watch 应用（不影响主应用与原 IPA）");
+    }
     let omit = plan.choose()?;
     let excluded = plan.omitted(omit);
     stage("登录前解包并检查应用组件");
+    progress(5.0);
     let mut app = plan
-        .extract(&std::env::temp_dir(), omit)
+        .extract_with_progress(&std::env::temp_dir(), omit, |p| progress(5.0 + p * 20.0))
         .context("archive_extract_failed")?;
     stage("Apple ID 登录 / 获取 Session（最多 180 秒）");
+    progress(28.0);
     let mut account = tokio::time::timeout(
         Duration::from_secs(180),
         login_with_retry(&c.email, &c.password),
@@ -326,6 +335,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     .map_err(|_| report!("auth_timeout"))??;
     c.password.zeroize();
     stage("读取个人开发者团队");
+    progress(35.0);
     let mut session = DeveloperSession::from_account(&mut account).await?;
     let teams = session.list_teams().await?;
     if teams.is_empty() {
@@ -348,6 +358,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     };
     let team = teams.get(choice).ok_or_else(|| report!("invalid_team"))?;
     stage("核对目标包名与团队 App ID 额度");
+    progress(40.0);
     let suffix = format!(".{}", team.team_id);
     let bundle = if source_bundle.ends_with(&suffix) {
         source_bundle.clone()
@@ -367,6 +378,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     check_quota(missing, ids.available_quantity)?;
     // Windows DPAPI protects the internal key for subsequent signs. No P12 UI/export.
     stage("申请个人开发签名资格（不自动吊销已有证书）");
+    progress(44.0);
     let callback: MaxCertsCallbackBox = Box::new(|certs| Box::pin(max_certs(certs)));
     let identity = CertificateIdentity::retrieve(
         "RhineSign",
@@ -378,6 +390,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     )
     .await?;
     stage("注册目标设备、App ID 并获取描述文件");
+    progress(48.0);
     session
         .ensure_device_registered(team, "RhineSign iPhone", &c.udid, DeveloperDeviceType::Ios)
         .await?;
@@ -394,6 +407,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     }
     let expected_group = if c.app_groups {
         stage("配置 App Groups 应用组权限");
+        progress(52.0);
         let group_id = app_group_identifier(&bundle, &team.team_id, special.as_ref());
         let raw_name = app.main_app_name().unwrap_or_else(|_| "RhineSign".into());
         let group_name: String = raw_name.chars().take(48).collect();
@@ -465,6 +479,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
         _ => None,
     };
     stage("签名主程序、应用扩展与内置动态库");
+    progress(54.0);
     sign::sign(
         &mut app,
         &identity,
@@ -473,11 +488,12 @@ async fn run(c: &mut Config) -> Result<(), Report> {
         &sign_special,
         team,
         Some(|p: f32| async move {
-            event("progress", json!({"value":(p*100.0).clamp(0.0,100.0)}));
+            progress(54.0 + (p as f64).clamp(0.0, 1.0) * 6.0);
         }),
     )
     .await?;
     stage("核对主程序与所有内置库的权限格式、团队及签名结构");
+    progress(60.0);
     let info = plist::Value::from_file(app.bundle.bundle_dir.join("Info.plist"))?;
     let executable = info
         .as_dictionary()
@@ -531,11 +547,18 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     ));
     let partial = std::env::temp_dir().join("signed.ipa.partial");
     stage("重新打包并校验全部 CRC、资源和应用属性（大型 IPA 需要几分钟）");
+    progress(62.0);
     let packed = (|| -> Result<(), Report> {
-        pack_signed(root, &partial).context("archive_pack_failed")?;
+        pack_signed_with_progress(root, &partial, |p| progress(62.0 + p * 22.0))
+            .context("archive_pack_failed")?;
         stage("校验重打包后的 CRC、资源和应用属性");
-        verify_selected_resources(&c.ipa, &partial, &excluded).context("archive_verify_failed")?;
+        progress(85.0);
+        verify_selected_resources_with_progress(&c.ipa, &partial, &excluded, |p| {
+            progress(85.0 + p * 13.0)
+        })
+        .context("archive_verify_failed")?;
         stage("保存已签名 IPA");
+        progress(99.0);
         if output.exists() {
             bail!("output_exists");
         }

@@ -20,7 +20,7 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| Apple ID个人签名 | 自由选择IPA，支持双重认证、团队选择，以及标准应用扩展（`.appex`）保留或省略，结果单独输出 |
+| Apple ID个人签名 | 自由选择IPA，支持双重认证、团队选择、标准应用扩展（`.appex`）保留或省略，自动省略嵌套Watch伴生应用并无损保留大小写同名资源，结果单独输出 |
 | 完整个人签名权限 | 默认自动赋予App Groups应用组权限（主应用与扩展共享容器），可选开启大内存权限（Increased Memory Limit），并兼容LiveContainer钥匙串共享组 |
 | 常用IPA兼容选项 | 可选开启「文件」App文档访问（`UIFileSharingEnabled`）以及移除`UISupportedDevices`机型限制，不改动原IPA |
 | USB连接与安装 | 读取iPhone、带入UDID、安装已签名IPA，也可以签名完直接接着安装 |
@@ -57,7 +57,7 @@
 
 从 [Releases](https://github.com/RinTaigyoku/RhineSign/releases) 下载 Windows x64 压缩包，完整解压后打开 `RhineSign.exe`。不要单独移动 EXE，旁边的 `_internal` 也要保留。
 
-**当前版本：3.0.1（`v3.0.1`，Windows桌面版）**，本机已实测跑通登录与个人签名，已补齐App Groups、大内存权限、文件共享、移除机型限制，以及针对Apple GrandSlam `HTTP 503 / 429 / 连接重置` 的底层单请求级退避重试与Anisette备用节点回退。[3.0.1热修复说明](docs/release-3.0.1.md) · [3.0更新说明](docs/release-3.0.md)
+**当前版本：3.1.0（`v3.1.0`，Windows桌面版）**，已实测跑通大型多插件IPA（含微信8.0.78注入版）的登录与个人签名：支持Windows下大小写同名资源无损保留、自动省略内嵌Apple Watch应用、全流程实时进度与256 KiB大缓冲I/O加速，以及针对503/429的直连/代理自动回退。[3.1.0更新说明](docs/release-3.1.0.md) · [3.0.1热修复说明](docs/release-3.0.1.md) · [3.0更新说明](docs/release-3.0.md)
 
 ## 怎么用
 
@@ -128,10 +128,10 @@ Download the Windows x64 archive from [Releases](https://github.com/RinTaigyoku/
 
 The Devices and Settings pages link to [Apple's official setup instructions](https://support.apple.com/en-us/118290) and the Apple Devices listing in Microsoft Store. Use the eye buttons to show or hide a password or verification code. The title bar's minimize button keeps the operation running in the Windows taskbar.
 
-**Version 3.0.1 (`v3.0.1`)** is the current Windows desktop release, live-verified for Apple ID login and signing alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
+**Version 3.1.0 (`v3.1.0`)** is the current Windows desktop release, live-verified for Apple ID login and personal signing on complex multi-dylib IPAs alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
 
 Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app` (with automatic fallback to `ani.sidestore.io`). Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
 
-What is new in 3.0 / 3.0.1: automatic **App Groups** entitlement provisioning (enabled by default for the main app and kept extensions, with profile verification and `ALTAppGroups` sync), optional **Increased Memory Limit** entitlement, **LiveContainer / SideStore+LC** keychain access groups support, optional **Files app document access** (`UIFileSharingEnabled`) and **Remove device restriction** (`UISupportedDevices`) toggles, HTTP/1.1 + no-idle-pool GrandSlam transport fix with per-request backoff retries for HTTP 503/429/resets, automatic backup Anisette fallback, and TUN/Fake-IP detection hints.
+What is new in 3.1.0: lossless Windows handling of case-colliding IPA resources (such as `Icon@2x.png` + `icon@2x.png` with full `CodeResources` sealing), automatic omission of embedded Apple Watch (`Watch/` and `WatchPlaceholder/`) companion apps without modifying the source IPA, 256 KiB buffered extraction/packing/verification with monotonic 0–100% live progress feedback, and expanded auto route fallback for HTTP 503/429. Previous 3.0 / 3.0.1 features remain included (App Groups, Increased Memory Limit, LiveContainer keychain groups, Files app document access, UISupportedDevices removal, HTTP/1.1 GrandSlam backoff retries, backup Anisette fallback, and TUN detection).
 
 Build instructions are above. Source is MIT; dependencies retain their licenses. Corresponding source for the patched LGPL signing library is included in each release. This is an unofficial community project.

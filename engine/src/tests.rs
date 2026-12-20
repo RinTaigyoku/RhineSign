@@ -323,6 +323,91 @@ mod tests {
         fs::remove_dir_all(work).unwrap();
     }
     #[test]
+    fn case_collision_and_watch_companion_are_handled_losslessly() {
+        use apple_codesign_quick::{BundleSigningSettings, sign_bundle};
+        let work = std::env::temp_dir().join(format!("rs-watch-case-{}", std::process::id()));
+        if work.exists() {
+            fs::remove_dir_all(&work).unwrap();
+        }
+        fs::create_dir_all(&work).unwrap();
+        let ipa = work.join("wechat-like.ipa");
+        {
+            let file = fs::File::create(&ipa).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opt = zip::write::SimpleFileOptions::default();
+            let mut main_info = plist::Dictionary::new();
+            main_info.insert("CFBundleIdentifier".into(), plist::Value::String("com.test.chat".into()));
+            main_info.insert("CFBundleExecutable".into(), plist::Value::String("Chat".into()));
+            let mut info_bytes = Vec::new();
+            plist::to_writer_binary(&mut info_bytes, &main_info).unwrap();
+            z.start_file("Payload/Chat.app/Info.plist", opt).unwrap();
+            io::Write::write_all(&mut z, &info_bytes).unwrap();
+            z.start_file("Payload/Chat.app/Chat", opt).unwrap();
+            io::Write::write_all(&mut z, &synthetic_macho(true)).unwrap();
+            // Case-colliding resource pair like WeChat's Icon@2x.png / icon@2x.png
+            z.start_file("Payload/Chat.app/Icon@2x.png", opt).unwrap();
+            io::Write::write_all(&mut z, b"UPPER-ICON-1782").unwrap();
+            z.start_file("Payload/Chat.app/icon@2x.png", opt).unwrap();
+            io::Write::write_all(&mut z, b"lower-icon-180427").unwrap();
+            // Embedded Apple Watch companion app and watch extension
+            z.start_file("Payload/Chat.app/Watch/ChatWatch.app/Info.plist", opt).unwrap();
+            io::Write::write_all(&mut z, b"watch-plist").unwrap();
+            z.start_file("Payload/Chat.app/Watch/ChatWatch.app/PlugIns/WatchExt.appex/Info.plist", opt).unwrap();
+            io::Write::write_all(&mut z, b"watch-ext").unwrap();
+            z.finish().unwrap();
+        }
+        let plan = archive::Plan::inspect(&ipa).unwrap();
+        assert_eq!(plan.watch_dirs.len(), 1);
+        assert!(plan.mapped >= 1);
+        let excluded = plan.omitted(false);
+        assert!(excluded.contains("Payload/Chat.app/Watch/"));
+        let extract_dir = work.join("extract");
+        fs::create_dir(&extract_dir).unwrap();
+        let mut app = plan.extract(&extract_dir, false).unwrap();
+        prepare_ids(&mut app, "com.test.chat", "com.test.chat.TEAM").unwrap();
+        let settings = BundleSigningSettings::new("TEAM", plist::Dictionary::new(), None);
+        sign_bundle(&app.bundle.bundle_dir, &settings).unwrap();
+        assert!(!app.bundle.bundle_dir.join("Watch").exists());
+        let resources: plist::Dictionary =
+            plist::from_file(app.bundle.bundle_dir.join("_CodeSignature/CodeResources")).unwrap();
+        let files2 = resources["files2"].as_dictionary().unwrap();
+        assert!(files2.contains_key("Icon@2x.png"));
+        assert!(files2.contains_key("icon@2x.png"));
+        let out = work.join("signed.ipa");
+        pack_signed(&extract_dir.join("ipa-tree"), &out).unwrap();
+        verify_selected_resources(&ipa, &out, &excluded).unwrap();
+        let mut zout = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+        let mut upper = Vec::new();
+        io::Read::read_to_end(&mut zout.by_name("Payload/Chat.app/Icon@2x.png").unwrap(), &mut upper).unwrap();
+        let mut lower = Vec::new();
+        io::Read::read_to_end(&mut zout.by_name("Payload/Chat.app/icon@2x.png").unwrap(), &mut lower).unwrap();
+        assert_eq!(upper, b"UPPER-ICON-1782");
+        assert_eq!(lower, b"lower-icon-180427");
+
+        // Ensure a stray lowercase info.plist before Info.plist cannot shadow structural metadata.
+        let bad_ipa = work.join("shadow-info.ipa");
+        {
+            let file = fs::File::create(&bad_ipa).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opt = zip::write::SimpleFileOptions::default();
+            let mut main_info = plist::Dictionary::new();
+            main_info.insert("CFBundleIdentifier".into(), plist::Value::String("com.test.chat".into()));
+            main_info.insert("CFBundleExecutable".into(), plist::Value::String("Chat".into()));
+            let mut info_bytes = Vec::new();
+            plist::to_writer_binary(&mut info_bytes, &main_info).unwrap();
+            z.start_file("Payload/Chat.app/info.plist", opt).unwrap();
+            io::Write::write_all(&mut z, b"fake").unwrap();
+            z.start_file("Payload/Chat.app/Info.plist", opt).unwrap();
+            io::Write::write_all(&mut z, &info_bytes).unwrap();
+            z.start_file("Payload/Chat.app/Chat", opt).unwrap();
+            io::Write::write_all(&mut z, &synthetic_macho(true)).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(archive::Plan::inspect(&bad_ipa).is_err());
+
+        fs::remove_dir_all(work).unwrap();
+    }
+    #[test]
     fn safe_error_classifies_team_and_token_failures_without_leaking_secrets() {
         let anisette_under_teams: Report = report!("secret-token-should-not-leak")
             .context("Failed to get anisette headers")

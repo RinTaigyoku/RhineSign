@@ -103,7 +103,10 @@ fn validate_package(path: &Path, udid: &str) -> Result<(), Report> {
     {
         bail!("invalid_install_request");
     }
-    let mut z = zip::ZipArchive::new(fs::File::open(path)?)?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::with_capacity(
+        256 * 1024,
+        fs::File::open(path)?,
+    ))?;
     let mut mains = Vec::new();
     let mut names = std::collections::HashSet::new();
     for i in 0..z.len() {

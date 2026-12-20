@@ -208,7 +208,7 @@ class DesktopTests(unittest.TestCase):
                 root.launch_signing('user@example.invalid','synthetic-password','00008150-0000000000000000',str(ipa),False)
                 self.assertEqual(launches,[('--gui',None)])
                 with patch('operations.has_system_proxy',return_value=True), patch('operations.messagebox.showerror') as errbox:
-                    root.events.put({'type':'error','data':{'message':'无法连接 Apple 认证服务（GrandSlam，连接被重置或中途断开）；请检查网络、系统代理或防火墙设置。'},'channel':'main','process':dummy})
+                    root.events.put({'type':'error','data':{'message':'Apple 认证服务返回 HTTP 错误（常见于代理节点触发 429 限流或 503）；请切换代理或直连 Apple 域名后重试。'},'channel':'main','process':dummy})
                     root.events.put({'type':'exit','data':1,'channel':'main','process':dummy})
                     root.poll();app.processEvents()
                     errbox.assert_not_called()

@@ -12,7 +12,7 @@ def prepare(output):
     assert hashlib.sha256(archive.read_bytes()).hexdigest()==EXPECTED
     receipt=output/'RHINESIGN_PATCH.json'
     if receipt.exists():
-        if json.loads(receipt.read_text('utf8')).get('archive_paths') == 1:return
+        if json.loads(receipt.read_text('utf8')).get('archive_paths') == 2:return
         raise RuntimeError('Old generated dependency: use a fresh output directory')
     with tarfile.open(archive)as tar:
         for member in tar.getmembers():
@@ -61,11 +61,11 @@ def prepare(output):
 
 /// The archive reader reserves these private characters and refuses literal collisions.
 pub fn rhinesign_ipa_name(local: &str) -> String {
-    local.chars().map(|c| match c {
+    local.chars().filter(|&c| c != '\u{f000}').map(|c| match c {
         '\u{f02a}'=>'*', '\u{f03f}'=>'?', '\u{f03c}'=>'<',
         '\u{f03e}'=>'>', '\u{f07c}'=>'|', '\u{f022}'=>'"', _=>c,
     }).collect()''')
-    (output/'RHINESIGN_PATCH.json').write_text(json.dumps({'upstream_crate_sha256':EXPECTED,'archive_paths':1,'change':'restore iOS resource names before signing; omit XML/DER entitlement blobs and zero the permission hash for non-executable nested code; executable DER retained','license':'LGPL-2.1-or-later','author':'RhineSign'},indent=2),'utf8')
+    (output/'RHINESIGN_PATCH.json').write_text(json.dumps({'upstream_crate_sha256':EXPECTED,'archive_paths':2,'change':'restore iOS resource names and case-collision aliases before signing; omit XML/DER entitlement blobs and zero the permission hash for non-executable nested code; executable DER retained','license':'LGPL-2.1-or-later','author':'RhineSign'},indent=2),'utf8')
     print('Prepared pinned LGPL signing dependency and synthetic Mach-O regression')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=ROOT/'engine/generated-deps/apple-codesign-quick');a=p.parse_args();prepare(a.output)

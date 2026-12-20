@@ -150,8 +150,18 @@ pub(crate) fn write_new(path: &Path, data: &[u8]) -> Result<(), Report> {
 }
 
 pub(crate) fn pack_signed(root: &Path, output: &Path) -> Result<(), Report> {
+    pack_signed_with_progress(root, output, |_| {})
+}
+
+pub(crate) fn pack_signed_with_progress<F: FnMut(f64)>(
+    root: &Path,
+    output: &Path,
+    mut on_progress: F,
+) -> Result<(), Report> {
     let file = OpenOptions::new().write(true).create_new(true).open(output)?;
     let mut writer = zip::ZipWriter::new(io::BufWriter::with_capacity(256 * 1024, file));
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
     for entry in walkdir::WalkDir::new(root).sort_by_file_name() {
         let entry = entry?;
         if entry.file_type().is_symlink() {
@@ -160,8 +170,15 @@ pub(crate) fn pack_signed(root: &Path, output: &Path) -> Result<(), Report> {
         if !entry.file_type().is_file() {
             continue;
         }
-        let name = entry
-            .path()
+        let len = entry.metadata()?.len();
+        total_bytes = total_bytes.saturating_add(len);
+        entries.push((entry.into_path(), len));
+    }
+    let mut packed_bytes = 0u64;
+    let mut last_step = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    for (path, len) in entries {
+        let name = path
             .strip_prefix(root)?
             .to_string_lossy()
             .replace('\\', "/");
@@ -169,11 +186,27 @@ pub(crate) fn pack_signed(root: &Path, output: &Path) -> Result<(), Report> {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .compression_level(Some(3))
-            .large_file(entry.metadata()?.len() >= 0xffff_ffff)
+            .large_file(len >= 0xffff_ffff)
             .unix_permissions(0o755);
         writer.start_file(name, opts)?;
-        io::copy(&mut fs::File::open(entry.path())?, &mut writer)?;
+        let mut src = fs::File::open(&path)?;
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            packed_bytes = packed_bytes.saturating_add(n as u64);
+            if total_bytes > 0 {
+                let step = packed_bytes.saturating_mul(40) / total_bytes;
+                if step > last_step {
+                    last_step = step;
+                    on_progress((packed_bytes as f64 / total_bytes as f64).min(1.0));
+                }
+            }
+        }
     }
+    on_progress(1.0);
     let mut out = writer.finish()?;
     out.flush()?;
     out.get_ref().sync_all()?;
@@ -198,17 +231,51 @@ pub(crate) fn verify_selected_resources(
     output: &Path,
     excluded: &std::collections::BTreeSet<String>,
 ) -> Result<(), Report> {
-    let mut original = zip::ZipArchive::new(fs::File::open(input)?)?;
-    let mut signed = zip::ZipArchive::new(fs::File::open(output)?)?;
+    verify_selected_resources_with_progress(input, output, excluded, |_| {})
+}
+pub(crate) fn verify_selected_resources_with_progress<F: FnMut(f64)>(
+    input: &Path,
+    output: &Path,
+    excluded: &std::collections::BTreeSet<String>,
+    mut on_progress: F,
+) -> Result<(), Report> {
+    let mut original = zip::ZipArchive::new(io::BufReader::with_capacity(
+        256 * 1024,
+        fs::File::open(input)?,
+    ))?;
+    let mut signed = zip::ZipArchive::new(io::BufReader::with_capacity(
+        256 * 1024,
+        fs::File::open(output)?,
+    ))?;
+    let mut total_bytes = 0u64;
+    for i in 0..signed.len() {
+        total_bytes = total_bytes.saturating_add(signed.by_index(i)?.size());
+    }
     // All files are decompressed to validate CRC. Original resource archives must
     // retain their exact decompressed size and CRC, independent of compression.
     let mut names = std::collections::HashSet::new();
+    let mut verified_bytes = 0u64;
+    let mut last_step = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
     for i in 0..signed.len() {
         let mut f = signed.by_index(i)?;
         if !names.insert(f.name().to_owned()) || excluded.iter().any(|p| f.name().starts_with(p)) {
             bail!("duplicate_signed_entry");
         }
-        io::copy(&mut f, &mut io::sink())?;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            verified_bytes = verified_bytes.saturating_add(n as u64);
+            if total_bytes > 0 {
+                let step = verified_bytes.saturating_mul(30) / total_bytes;
+                if step > last_step {
+                    last_step = step;
+                    on_progress((verified_bytes as f64 / total_bytes as f64).min(0.92));
+                }
+            }
+        }
     }
     for i in 0..original.len() {
         let mut f = original.by_index(i)?;
@@ -276,6 +343,7 @@ pub(crate) fn verify_selected_resources(
             }
         }
     }
+    on_progress(1.0);
     Ok(())
 }
 
