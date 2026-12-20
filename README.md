@@ -24,7 +24,7 @@
 | 完整个人签名权限 | 默认自动赋予App Groups应用组权限（主应用与扩展共享容器），可选开启大内存权限（Increased Memory Limit），并兼容LiveContainer钥匙串共享组 |
 | 常用IPA兼容选项 | 可选开启「文件」App文档访问（`UIFileSharingEnabled`）以及移除`UISupportedDevices`机型限制，不改动原IPA |
 | USB连接与安装 | 读取iPhone、带入UDID、安装已签名IPA，也可以签名完直接接着安装 |
-| 认证容错与代理兜底 | 默认直连Apple服务；遇到GrandSlam瞬断自动重试最多3次，检测到系统代理时支持直连与代理单次自动回退 |
+| 认证容错与代理兜底 | 默认直连Apple服务；单请求级HTTP/1.1无脏连接池，遇到503/429/瞬断自动退避重试，支持Anisette备用节点回退与TUN虚拟网卡检测提示 |
 | 可选记住账号 | 默认关闭；勾选后用Windows当前用户加密保存在本机，取消勾选就删掉 |
 | 证书额度处理 | 碰到7460时列出已有证书，由你自己选并二次确认，不会擅自撤销 |
 | 看得见的执行过程 | 默认展开运行详情，把认证、权限配置、签名、打包、校验、安装和网络故障分类写清楚 |
@@ -57,7 +57,7 @@
 
 从 [Releases](https://github.com/RinTaigyoku/RhineSign/releases) 下载 Windows x64 压缩包，完整解压后打开 `RhineSign.exe`。不要单独移动 EXE，旁边的 `_internal` 也要保留。
 
-**当前版本：3.0（`v3.0.0`，Windows桌面版）**，已补齐App Groups、大内存权限、文件共享、移除机型限制与GrandSlam自动重试/代理回退（基础签名与USB安装链路此前已在iPhone 17 / iOS 26.5.1上实测跑通，3.0已完成全套自动化、离线签包与打包成品验收）。[3.0更新说明与兼容性](docs/release-3.0.md)
+**当前版本：3.0.1（`v3.0.1`，Windows桌面版）**，本机已实测跑通登录与个人签名，已补齐App Groups、大内存权限、文件共享、移除机型限制，以及针对Apple GrandSlam `HTTP 503 / 429 / 连接重置` 的底层单请求级退避重试与Anisette备用节点回退。[3.0.1热修复说明](docs/release-3.0.1.md) · [3.0更新说明](docs/release-3.0.md)
 
 ## 怎么用
 
@@ -82,7 +82,7 @@
 
 **支持App Groups和大内存权限吗？** 支持。「个人签名」页默认勾选「赋予 App Groups 应用组权限」，会自动注册并绑定`group.<包名>.<TeamID>`；玩大型游戏、模拟器或重负载插件时，可以按需勾选「启用大内存权限（Increased Memory Limit）」。此外还提供「允许「文件」App 访问文档」和「移除机型限制（`UISupportedDevices`）」两个可选开关。
 
-**开着代理登录卡住或者报错？** 「设置与关于 → 网络设置」里默认勾选了「Apple 认证与开发服务直连（绕过本机系统代理）」，只在登录和签名时对`.apple.com`/`apple.com`生效。3.0给GrandSlam和Anisette瞬时网络波动加了最多3次自动重试，如果本机开着系统代理且直连仍连不上，会自动切换代理重试一次，并给出更细的网络故障原因。如果你的网络环境必须走代理才能连Apple，也可以直接去设置页取消直连。
+**开着代理登录卡住、连接被重置或者报 503 / 429？** 「设置与关于 → 网络设置」里默认勾选了「Apple 认证与开发服务直连（绕过本机系统代理）」，只在登录和签名时对`.apple.com`/`apple.com`生效。3.0.1已经强制HTTP/1.1并禁用脏连接池复用，给GrandSlam和开发者接口的503/429/瞬断补上了单请求级退避重试，主Anisette节点波动时也会自动切到`ani.sidestore.io`。如果本机开着VPN的TUN虚拟网卡模式（`NO_PROXY`绕不过TUN），软件在重试耗尽后也会直接给出提示，关掉TUN或切干净节点再试就行。
 
 **识别不到手机怎么办？** 先检查数据线、解锁和信任状态，再检查 Apple Mobile Device Service。只支持 USB，不会自动连接网络设备。
 
@@ -128,10 +128,10 @@ Download the Windows x64 archive from [Releases](https://github.com/RinTaigyoku/
 
 The Devices and Settings pages link to [Apple's official setup instructions](https://support.apple.com/en-us/118290) and the Apple Devices listing in Microsoft Store. Use the eye buttons to show or hide a password or verification code. The title bar's minimize button keeps the operation running in the Windows taskbar.
 
-**Version 3.0 (`v3.0.0`)** is the current Windows desktop release. The core USB discovery, signing, and installation flow was verified on a real iPhone 17 (iOS 26.5.1) in 2.0, and 3.0 passes the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
+**Version 3.0.1 (`v3.0.1`)** is the current Windows desktop release, live-verified for Apple ID login and signing alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
 
-Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app`. Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
+Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app` (with automatic fallback to `ani.sidestore.io`). Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
 
-What is new in 3.0: automatic **App Groups** entitlement provisioning (enabled by default for the main app and kept extensions, with profile verification and `ALTAppGroups` sync), optional **Increased Memory Limit** entitlement, **LiveContainer / SideStore+LC** keychain access groups support, optional **Files app document access** (`UIFileSharingEnabled`) and **Remove device restriction** (`UISupportedDevices`) toggles, automatic retry (up to 3 attempts) on transient GrandSlam/Anisette drops, one-shot Direct ↔ System Proxy route fallback, and more specific safe transport diagnostics.
+What is new in 3.0 / 3.0.1: automatic **App Groups** entitlement provisioning (enabled by default for the main app and kept extensions, with profile verification and `ALTAppGroups` sync), optional **Increased Memory Limit** entitlement, **LiveContainer / SideStore+LC** keychain access groups support, optional **Files app document access** (`UIFileSharingEnabled`) and **Remove device restriction** (`UISupportedDevices`) toggles, HTTP/1.1 + no-idle-pool GrandSlam transport fix with per-request backoff retries for HTTP 503/429/resets, automatic backup Anisette fallback, and TUN/Fake-IP detection hints.
 
 Build instructions are above. Source is MIT; dependencies retain their licenses. Corresponding source for the patched LGPL signing library is included in each release. This is an unofficial community project.

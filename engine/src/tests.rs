@@ -368,19 +368,30 @@ mod tests {
         let gs_reset: Report = report!("https://gsa.apple.com/secret connection reset by peer 10054")
             .context("Failed to send grandslam request")
             .into();
-        let msg = safe_error(&gs_reset);
+        let msg = safe_error_with_tun(&gs_reset, Some(false));
         assert!(msg.contains("GrandSlam"), "{msg}");
         assert!(msg.contains("连接被重置或中途断开"), "{msg}");
         assert!(!msg.contains("gsa.apple.com"));
         assert!(!msg.contains("secret"));
         assert!(is_transient_auth_network_error(&gs_reset));
+        let msg_tun = safe_error_with_tun(&gs_reset, Some(true));
+        assert!(msg_tun.contains("TUN"), "{msg_tun}");
 
         let gs_timeout: Report = report!("operation timed out")
             .context("Failed to fetch URL Bag")
             .into();
-        let msg = safe_error(&gs_timeout);
+        let msg = safe_error_with_tun(&gs_timeout, Some(false));
         assert!(msg.contains("连接超时"), "{msg}");
         assert!(is_transient_auth_network_error(&gs_timeout));
+
+        let gs_503: Report = report!("Received 503 Service Unavailable, no retries left").into();
+        assert!(safe_error_with_tun(&gs_503, Some(false)).contains("HTTP 503"));
+        assert!(safe_error_with_tun(&gs_503, Some(true)).contains("TUN"));
+        assert!(!is_transient_auth_network_error(&gs_503));
+
+        let gs_429: Report = report!("Received 429 Too Many Requests, no retries left").into();
+        assert!(safe_error_with_tun(&gs_429, Some(true)).contains("TUN"));
+        assert!(is_anisette_error(&ani_prov));
 
         assert!(!is_transient_auth_network_error(&gs_http));
         let auth_bad: Report =

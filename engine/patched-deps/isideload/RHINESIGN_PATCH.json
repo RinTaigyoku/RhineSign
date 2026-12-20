@@ -1,0 +1,7 @@
+{
+  "upstream_repo": "https://github.com/nab138/isideload",
+  "upstream_rev": "065e852b2092f1386c88195ea3a6506f6b917742",
+  "license": "MIT",
+  "change": "Force HTTP/1.1 with pool_max_idle_per_host(0) and connect/request timeouts for GrandSlam (avoiding HTTP/2 Connection: close conflicts and stale-socket resets); add single-request backoff retries for transient transport errors, HTTP 429, and HTTP 502/503/504 in fetch_url_bag, plist_request, and DeveloperSession::send_dev_request_internal.",
+  "author": "RhineSign"
+}

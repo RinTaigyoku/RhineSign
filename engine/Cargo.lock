@@ -1479,7 +1479,6 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 [[package]]
 name = "isideload"
 version = "0.5.0"
-source = "git+https://github.com/nab138/isideload?rev=065e852b2092f1386c88195ea3a6506f6b917742#065e852b2092f1386c88195ea3a6506f6b917742"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
@@ -2309,7 +2308,7 @@ dependencies = [
 
 [[package]]
 name = "rhinesign-engine"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "apple-codesign-quick",
  "idevice",

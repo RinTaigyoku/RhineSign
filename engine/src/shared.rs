@@ -279,6 +279,29 @@ pub(crate) fn verify_selected_resources(
     Ok(())
 }
 
+pub(crate) fn is_anisette_error(report: &Report) -> bool {
+    report
+        .iter_reports()
+        .filter_map(|n| {
+            n.downcast_current_context::<&str>()
+                .copied()
+                .or_else(|| n.downcast_current_context::<String>().map(String::as_str))
+        })
+        .any(|s| {
+            matches!(
+                s,
+                "Failed to get anisette client info"
+                    | "Failed to request /v3/client_info from anisette server"
+                    | "anisette server returned an error for /v3/client_info"
+                    | "Failed to parse /v3/client_info response"
+                    | "Failed to connect to provisioning socket"
+                    | "Timed out connecting to provisioning socket. Try a different anisette server."
+                    | "Failed to provision"
+                    | "Failed to get anisette data for login"
+            )
+        })
+}
+
 pub(crate) fn is_transient_auth_network_error(report: &Report) -> bool {
     if report.iter_reports().any(|n| {
         n.downcast_current_context::<SideloadError>()
@@ -299,6 +322,7 @@ pub(crate) fn is_transient_auth_network_error(report: &Report) -> bool {
             s,
             "Received error response from grandslam"
                 | "Received 429 Too Many Requests, no retries left"
+                | "Received 503 Service Unavailable, no retries left"
                 | "Trusted device 2FA rejected"
         )
     }) {
@@ -316,6 +340,22 @@ pub(crate) fn is_transient_auth_network_error(report: &Report) -> bool {
                 | "Timed out connecting to provisioning socket. Try a different anisette server."
         )
     })
+}
+
+fn is_tun_fake_ip_active() -> bool {
+    use std::net::{IpAddr, ToSocketAddrs};
+    ("gsa.apple.com", 443)
+        .to_socket_addrs()
+        .map(|addrs| {
+            addrs.into_iter().any(|addr| match addr.ip() {
+                IpAddr::V4(v4) => {
+                    let o = v4.octets();
+                    o[0] == 198 && (o[1] & 0xfe) == 18
+                }
+                IpAddr::V6(_) => false,
+            })
+        })
+        .unwrap_or(false)
 }
 
 enum TransportHint {
@@ -370,6 +410,10 @@ fn classify_transport_hint(report: &Report) -> Option<TransportHint> {
 }
 
 pub(crate) fn safe_error(report: &Report) -> String {
+    safe_error_with_tun(report, None)
+}
+
+pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -> String {
     // Typed local failures are safe to classify without exposing paths or responses.
     let mut local_code = None;
     for node in report.iter_reports() {
@@ -523,7 +567,18 @@ pub(crate) fn safe_error(report: &Report) -> String {
                 Some("认证辅助服务（Anisette）初始化或连接失败；请检查网络或代理设置，这不代表账号密码错误。")
             }
             "Received 429 Too Many Requests, no retries left" => {
-                Some("Apple 认证服务限流（HTTP 429）；若开启了代理请切换节点或对 Apple 域名直连，稍后重试。")
+                if tun_override.unwrap_or_else(is_tun_fake_ip_active) {
+                    Some("Apple 认证服务限流（HTTP 429）；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）后重试。")
+                } else {
+                    Some("Apple 认证服务限流（HTTP 429）；若开启了代理请切换节点或对 Apple 域名直连，稍后重试。")
+                }
+            }
+            "Received 503 Service Unavailable, no retries left" => {
+                if tun_override.unwrap_or_else(is_tun_fake_ip_active) {
+                    Some("Apple 认证服务持续返回 HTTP 503；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）后重试。")
+                } else {
+                    Some("Apple 认证服务持续返回 HTTP 503（多次自动重试后仍被限流）；请切换网络或稍后再试。")
+                }
             }
             "Received error response from grandslam" => {
                 Some("Apple 认证服务返回 HTTP 错误（常见于代理节点触发 429 限流或 503）；请切换代理或直连 Apple 域名后重试。")
@@ -531,27 +586,33 @@ pub(crate) fn safe_error(report: &Report) -> String {
             "Failed to send grandslam request"
             | "Failed to fetch URL Bag"
             | "Failed to read URL Bag response text"
-            | "Failed to read grandslam response as text" => Some(match classify_transport_hint(report) {
-                Some(TransportHint::Timeout) => {
-                    "无法连接 Apple 认证服务（GrandSlam，连接超时）；请检查网络、系统代理或防火墙设置。"
+            | "Failed to read grandslam response as text" => {
+                if tun_override.unwrap_or_else(is_tun_fake_ip_active) {
+                    Some("无法连接 Apple 认证服务（GrandSlam）；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）后重试。")
+                } else {
+                    Some(match classify_transport_hint(report) {
+                        Some(TransportHint::Timeout) => {
+                            "无法连接 Apple 认证服务（GrandSlam，连接超时）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        Some(TransportHint::Tls) => {
+                            "无法连接 Apple 认证服务（GrandSlam，TLS 握手或证书校验失败）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        Some(TransportHint::Dns) => {
+                            "无法连接 Apple 认证服务（GrandSlam，域名解析失败）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        Some(TransportHint::Proxy) => {
+                            "无法连接 Apple 认证服务（GrandSlam，系统代理或隧道连接失败）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        Some(TransportHint::Refused) => {
+                            "无法连接 Apple 认证服务（GrandSlam，连接被目标或代理端口拒绝）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        Some(TransportHint::Reset) => {
+                            "无法连接 Apple 认证服务（GrandSlam，连接被重置或中途断开）；请检查网络、系统代理或防火墙设置。"
+                        }
+                        None => "无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。",
+                    })
                 }
-                Some(TransportHint::Tls) => {
-                    "无法连接 Apple 认证服务（GrandSlam，TLS 握手或证书校验失败）；请检查网络、系统代理或防火墙设置。"
-                }
-                Some(TransportHint::Dns) => {
-                    "无法连接 Apple 认证服务（GrandSlam，域名解析失败）；请检查网络、系统代理或防火墙设置。"
-                }
-                Some(TransportHint::Proxy) => {
-                    "无法连接 Apple 认证服务（GrandSlam，系统代理或隧道连接失败）；请检查网络、系统代理或防火墙设置。"
-                }
-                Some(TransportHint::Refused) => {
-                    "无法连接 Apple 认证服务（GrandSlam，连接被目标或代理端口拒绝）；请检查网络、系统代理或防火墙设置。"
-                }
-                Some(TransportHint::Reset) => {
-                    "无法连接 Apple 认证服务（GrandSlam，连接被重置或中途断开）；请检查网络、系统代理或防火墙设置。"
-                }
-                None => "无法连接 Apple 认证服务（GrandSlam）；请检查网络、系统代理或防火墙设置。",
-            }),
+            }
             "Failed to parse URL Bag plist"
             | "Failed to parse grandslam response plist"
             | "grandslam response missing 'Response'"

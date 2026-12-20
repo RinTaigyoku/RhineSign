@@ -1,6 +1,7 @@
 //! GUI-only Apple ID authentication, provisioning and signing. No material export.
 use isideload::dev::certificates::DevelopmentCertificate;
 use isideload::{
+    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
         app_ids::AppId,
@@ -138,14 +139,28 @@ async fn two_factor(p: TwoFactorCallbackParams) -> Result<TwoFactorCallbackRespo
 
 async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, Report> {
     const MAX_ATTEMPTS: usize = 3;
+    const FALLBACK_ANISETTE_URL: &str = "https://ani.sidestore.io";
     TWO_FACTOR_ENTERED.store(false, Ordering::SeqCst);
+    let mut use_fallback_anisette = false;
     for attempt in 1..=MAX_ATTEMPTS {
-        match AppleAccount::builder(email)
-            .err_429_retries(Some(2))
-            .login(password, two_factor)
-            .await
+        let mut builder = AppleAccount::builder(email).err_429_retries(Some(8));
+        if use_fallback_anisette
+            && let Ok(provider) = RemoteV3AnisetteProvider::default()
         {
+            builder = builder.anisette_provider(provider.set_url(FALLBACK_ANISETTE_URL));
+        }
+        match builder.login(password, two_factor).await {
             Ok(account) => return Ok(account),
+            Err(err)
+                if attempt < MAX_ATTEMPTS
+                    && !TWO_FACTOR_ENTERED.load(Ordering::SeqCst)
+                    && is_anisette_error(&err)
+                    && !use_fallback_anisette =>
+            {
+                use_fallback_anisette = true;
+                stage("主认证辅助服务连接波动，正在切换备用节点重试");
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
             Err(err)
                 if attempt < MAX_ATTEMPTS
                     && !TWO_FACTOR_ENTERED.load(Ordering::SeqCst)
@@ -155,7 +170,7 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
                     1 => stage("连接 Apple 认证服务出现波动，正在自动重试（第 2/3 次）"),
                     _ => stage("连接 Apple 认证服务出现波动，正在自动重试（第 3/3 次）"),
                 }
-                let delay_ms = if attempt == 1 { 1500 } else { 2500 };
+                let delay_ms = if attempt == 1 { 2000 } else { 3500 };
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
             Err(err) => return Err(err),

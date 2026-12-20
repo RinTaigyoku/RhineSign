@@ -50,7 +50,7 @@ files = (
     + [r / 'LICENSE', r / 'THIRD_PARTY_NOTICES.txt', r / 'QT-SOURCE.txt',
        r / 'engine/Cargo.toml', r / 'engine/Cargo.lock', r / 'engine/collect_licenses.py']
 )
-for folder in ('engine/src', 'scripts', 'tests', 'assets', 'licenses', '.github/workflows', 'docs/screenshots'):
+for folder in ('engine/src', 'engine/patched-deps', 'scripts', 'tests', 'assets', 'licenses', '.github/workflows', 'docs/screenshots'):
     if (r / folder).exists():
         files += list((r / folder).rglob('*'))
 files += list(dep.rglob('*'))
