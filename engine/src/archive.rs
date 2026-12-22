@@ -1,12 +1,12 @@
 //! One pass over ZIP metadata, followed by one bounded extraction in a fresh directory.
 //! Windows-only aliases never become iOS resource names or signature keys.
-use super::{Application, ask, valid_bundle};
+use super::{Application, ask, shared::{ArchiveSnapshot, PROTECTED_INFO_KEYS, is_macho_magic, obsolete_store_signature}, valid_bundle};
 use rootcause::prelude::*;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufReader, BufWriter, Read, Seek, Write},
+    io::{BufReader, BufWriter, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
 };
 use zip::ZipArchive;
@@ -309,14 +309,14 @@ impl Plan {
         out
     }
     pub fn extract(self, work: &Path, omit: bool) -> Result<Application, Report> {
-        self.extract_with_progress(work, omit, |_| {})
+        Ok(self.extract_with_progress(work, omit, |_| {})?.0)
     }
     pub fn extract_with_progress<F: FnMut(f64)>(
         mut self,
         work: &Path,
         omit: bool,
         mut on_progress: F,
-    ) -> Result<Application, Report> {
+    ) -> Result<(Application, ArchiveSnapshot), Report> {
         let root = work.join("ipa-tree");
         fs::create_dir(&root)?;
         let excluded = self.omitted(omit);
@@ -327,6 +327,7 @@ impl Plan {
                 total_bytes = total_bytes.saturating_add(f.size());
             }
         }
+        let mut snapshot = ArchiveSnapshot::default();
         let mut extracted_bytes = 0u64;
         let mut last_step = 0u64;
         let mut buf = vec![0u8; IO_BUF_SIZE];
@@ -335,16 +336,30 @@ impl Plan {
             if f.is_dir() || excluded.iter().any(|x| f.name().starts_with(x)) {
                 continue;
             }
+            let entry_name = f.name().to_owned();
+            let expected = f.size();
+            let crc = f.crc32();
+            let capture_info = entry_name.ends_with(".app/Info.plist")
+                || entry_name.ends_with(".appex/Info.plist");
+            if capture_info && expected > 8 * 1024 * 1024 {
+                bail!("info_plist_too_large");
+            }
             let rel = self
                 .local_paths
-                .get(f.name())
+                .get(&entry_name)
                 .ok_or_else(|| report!("invalid_ipa_archive"))?;
             let file = root.join(rel);
             fs::create_dir_all(file.parent().ok_or_else(|| report!("invalid_ipa_archive"))?)?;
             let raw_out = OpenOptions::new().create_new(true).write(true).open(file)?;
             let mut out = BufWriter::with_capacity(IO_BUF_SIZE, raw_out);
-            let expected = f.size();
             let mut written = 0u64;
+            let mut head = [0u8; 4];
+            let mut head_len = 0usize;
+            let mut info_bytes = if capture_info {
+                Vec::with_capacity(expected as usize)
+            } else {
+                Vec::new()
+            };
             let limit = expected.saturating_add(1);
             loop {
                 let to_read = ((limit - written) as usize).min(buf.len());
@@ -355,12 +370,40 @@ impl Plan {
                 if n == 0 {
                     break;
                 }
+                if head_len < 4 {
+                    let take = (4 - head_len).min(n);
+                    head[head_len..head_len + take].copy_from_slice(&buf[..take]);
+                    head_len += take;
+                }
+                if capture_info {
+                    info_bytes.extend_from_slice(&buf[..n]);
+                }
                 out.write_all(&buf[..n])?;
                 written += n as u64;
             }
             out.flush()?;
             if written != expected {
                 bail!("invalid_ipa_archive");
+            }
+            if !obsolete_store_signature(&entry_name) && !entry_name.contains("/_CodeSignature/") {
+                snapshot.expected_names.push(entry_name.clone());
+                if !entry_name.ends_with("Info.plist")
+                    && !entry_name.ends_with("embedded.mobileprovision")
+                    && !entry_name.ends_with(".dylib")
+                    && !(head_len == 4 && is_macho_magic(head))
+                {
+                    snapshot
+                        .protected_resources
+                        .push((entry_name.clone(), expected, crc));
+                }
+            }
+            if capture_info {
+                let parsed = plist::Value::from_reader(Cursor::new(info_bytes))?;
+                let keys = PROTECTED_INFO_KEYS
+                    .iter()
+                    .map(|&k| (k, parsed.as_dictionary().and_then(|d| d.get(k)).cloned()))
+                    .collect();
+                snapshot.protected_info.push((entry_name, keys));
             }
             extracted_bytes = extracted_bytes.saturating_add(written);
             if total_bytes > 0 {
@@ -394,7 +437,7 @@ impl Plan {
                 bail!("invalid_bundle_executable");
             }
         }
-        Ok(app)
+        Ok((app, snapshot))
     }
 }
 

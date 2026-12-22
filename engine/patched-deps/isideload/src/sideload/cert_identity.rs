@@ -265,6 +265,15 @@ impl CertificateIdentity {
                 c.cert_content.is_some()
                     && c.machine_name.as_deref().unwrap_or("") == machine_name
                     && c.machine_id.is_some()
+                    && !c.status.as_deref().is_some_and(|s| {
+                        s.eq_ignore_ascii_case("revoked")
+                            || s.eq_ignore_ascii_case("expired")
+                            || s.eq_ignore_ascii_case("inactive")
+                    })
+                    && !c
+                        .expiration_date
+                        .as_ref()
+                        .is_some_and(|d| std::time::SystemTime::from(*d) <= std::time::SystemTime::now())
             })
         {
             let x509_cert =
@@ -357,6 +366,8 @@ impl CertificateIdentity {
                         } else {
                             return Err(e);
                         }
+                    } else {
+                        return Err(e);
                     }
                 }
             };

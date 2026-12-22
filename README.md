@@ -57,7 +57,7 @@
 
 从 [Releases](https://github.com/RinTaigyoku/RhineSign/releases) 下载 Windows x64 压缩包，完整解压后打开 `RhineSign.exe`。不要单独移动 EXE，旁边的 `_internal` 也要保留。
 
-**当前版本：3.1.0（`v3.1.0`，Windows桌面版）**，已实测跑通大型多插件IPA（含微信8.0.78注入版）的登录与个人签名：支持Windows下大小写同名资源无损保留、自动省略内嵌Apple Watch应用、全流程实时进度与256 KiB大缓冲I/O加速，以及针对503/429的直连/代理自动回退。[3.1.0更新说明](docs/release-3.1.0.md) · [3.0.1热修复说明](docs/release-3.0.1.md) · [3.0更新说明](docs/release-3.0.md)
+**当前版本：3.1.1（`v3.1.1`，Windows桌面版）**，支持微信多插件注入版、Placard等复杂IPA的个人签名，补齐App Groups与大小写同名资源无损保留；3.1.1进一步修复签名中途改名/移动原IPA触发校验`IO/NotFound/2`的问题，以及底层证书复用和申请重试缺陷。[3.1.1更新说明](docs/release-3.1.1.md) · [3.1.0更新说明](docs/release-3.1.0.md) · [3.0.1热修复说明](docs/release-3.0.1.md)
 
 ## 怎么用
 
@@ -76,7 +76,7 @@
 
 **7460 是密码错了吗？** 不是。它表示个人开发证书数量达到上限。工具会列出现有证书，默认不选、不撤销。只有你选择一张，并在第二个确认框确认，才会替换这一张。依赖旧证书的其他自签 App 可能需要重新签名；不认识的证书不要随便撤销。
 
-**免费账号能一直用吗？** 有效期、设备数、App ID 与安装数量由 Apple 限制，工具不能取消这些限制。过期需要重新签名。
+**免费账号能一直用吗？为什么才过了一两天 App 就突然变成「尚未验证」且点验证没反应？** 有效期、设备数、App ID 与安装数量由 Apple 限制，免费账号 7 天到期需重签。但如果**还没到 7 天就突然全部闪退、设置里变成「尚未验证」且点「验证 App」毫无反应**，几乎都是因为**免费 Apple ID 最多只能同时保留 2 张个人开发证书**：当你在同一账号上混用其他自签工具（如爱思助手、SideStore、Sideloadly、AltStore 等）时，那些工具在名额满后会直接静默吊销最老的证书，导致原本用 RhineSign 证书签过的 App 全部被 Apple 判定失效。解决办法很简单——**不要卸载旧 App**，直接用 RhineSign 重新签名覆盖安装即可（数据会保留），平时尽量固定只用一个签名工具。
 
 **扩展和插件怎么选？** 3.0能识别标准的`PlugIns/*.appex`。选保留会给每个扩展单独签一份描述文件（会多占App ID），开启App Groups时会把主应用和所有保留扩展绑进同一个应用组；只签主应用的话，只从输出副本里省掉这些扩展，不动原包。两种方式都会保留主应用的动态库和框架，点取消不会登录Apple。像推送、iCloud、VPN这类仅限付费账号的能力受Apple服务器端限制，免费个人账号无法强开；如果是付费开发者账号并在后台提前开启，程序会从描述文件原样透传签入。
 
@@ -128,10 +128,10 @@ Download the Windows x64 archive from [Releases](https://github.com/RinTaigyoku/
 
 The Devices and Settings pages link to [Apple's official setup instructions](https://support.apple.com/en-us/118290) and the Apple Devices listing in Microsoft Store. Use the eye buttons to show or hide a password or verification code. The title bar's minimize button keeps the operation running in the Windows taskbar.
 
-**Version 3.1.0 (`v3.1.0`)** is the current Windows desktop release, live-verified for Apple ID login and personal signing on complex multi-dylib IPAs alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
+**Version 3.1.1 (`v3.1.1`)** is the current Windows desktop release, live-verified for Apple ID login and personal signing on complex multi-dylib IPAs alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
 
 Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app` (with automatic fallback to `ani.sidestore.io`). Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
 
-What is new in 3.1.0: lossless Windows handling of case-colliding IPA resources (such as `Icon@2x.png` + `icon@2x.png` with full `CodeResources` sealing), automatic omission of embedded Apple Watch (`Watch/` and `WatchPlaceholder/`) companion apps without modifying the source IPA, 256 KiB buffered extraction/packing/verification with monotonic 0–100% live progress feedback, and expanded auto route fallback for HTTP 503/429. Previous 3.0 / 3.0.1 features remain included (App Groups, Increased Memory Limit, LiveContainer keychain groups, Files app document access, UISupportedDevices removal, HTTP/1.1 GrandSlam backoff retries, backup Anisette fallback, and TUN detection).
+What is new in 3.1.1: in-memory original-IPA resource/CRC snapshot during extraction (eliminates `IO/NotFound/2` verification failures if the source IPA is renamed or moved mid-signing, avoids a second read of large IPAs, and clearly detects antivirus quarantine of the temporary packed IPA), certificate-matching filter skipping revoked/expired entries, and proper error propagation on non-7460 CSR request failures. All 3.1.0 / 3.0.x capabilities remain included (App Groups, Increased Memory Limit, LiveContainer keychain groups, lossless Windows case-collision resources, automatic Watch omission, 256 KiB buffered I/O, monotonic 0–100% progress, and HTTP/1.1 GrandSlam backoff retries).
 
 Build instructions are above. Source is MIT; dependencies retain their licenses. Corresponding source for the patched LGPL signing library is included in each release. This is an unofficial community project.

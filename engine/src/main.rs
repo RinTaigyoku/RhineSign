@@ -322,7 +322,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     let excluded = plan.omitted(omit);
     stage("登录前解包并检查应用组件");
     progress(5.0);
-    let mut app = plan
+    let (mut app, snapshot) = plan
         .extract_with_progress(&std::env::temp_dir(), omit, |p| progress(5.0 + p * 20.0))
         .context("archive_extract_failed")?;
     stage("Apple ID 登录 / 获取 Session（最多 180 秒）");
@@ -553,7 +553,7 @@ async fn run(c: &mut Config) -> Result<(), Report> {
             .context("archive_pack_failed")?;
         stage("校验重打包后的 CRC、资源和应用属性");
         progress(85.0);
-        verify_selected_resources_with_progress(&c.ipa, &partial, &excluded, |p| {
+        verify_selected_resources_snapshot(&snapshot, &partial, &excluded, |p| {
             progress(85.0 + p * 13.0)
         })
         .context("archive_verify_failed")?;

@@ -213,13 +213,111 @@ pub(crate) fn pack_signed_with_progress<F: FnMut(f64)>(
     Ok(())
 }
 
-fn obsolete_store_signature(name: &str) -> bool {
+pub(crate) const PROTECTED_INFO_KEYS: [&str; 5] = [
+    "LSSupportsGameMode",
+    "CADisableMinimumFrameDurationOnPhone",
+    "CFBundleVersion",
+    "CFBundleShortVersionString",
+    "CFBundleExecutable",
+];
+
+#[derive(Default)]
+pub(crate) struct ArchiveSnapshot {
+    pub expected_names: Vec<String>,
+    pub protected_resources: Vec<(String, u64, u32)>,
+    pub protected_info: Vec<(String, Vec<(&'static str, Option<plist::Value>)>)>,
+}
+
+pub(crate) fn is_macho_magic(magic: [u8; 4]) -> bool {
+    [
+        [0xcf, 0xfa, 0xed, 0xfe],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xca, 0xfe, 0xba, 0xbe],
+        [0xca, 0xfe, 0xba, 0xbf],
+        [0xfe, 0xed, 0xfa, 0xcf],
+        [0xfe, 0xed, 0xfa, 0xce],
+    ]
+    .contains(&magic)
+}
+
+pub(crate) fn obsolete_store_signature(name: &str) -> bool {
     // The pinned signer removes SC_Info from executable bundles. It is obsolete
     // App Store signature metadata, not an application resource. Do not exempt
     // arbitrary resource directories that happen to be called SC_Info.
     name.split_once("/SC_Info/").is_some_and(|(bundle, _)| {
         bundle.ends_with(".app") || bundle.ends_with(".framework") || bundle.ends_with(".appex")
     })
+}
+
+pub(crate) fn verify_selected_resources_snapshot<F: FnMut(f64)>(
+    snapshot: &ArchiveSnapshot,
+    output: &Path,
+    excluded: &std::collections::BTreeSet<String>,
+    mut on_progress: F,
+) -> Result<(), Report> {
+    let file = fs::File::open(output).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            report!("signed_partial_missing")
+        } else {
+            e.into()
+        }
+    })?;
+    let mut signed = zip::ZipArchive::new(io::BufReader::with_capacity(256 * 1024, file))?;
+    let mut total_bytes = 0u64;
+    for i in 0..signed.len() {
+        total_bytes = total_bytes.saturating_add(signed.by_index(i)?.size());
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut verified_bytes = 0u64;
+    let mut last_step = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    for i in 0..signed.len() {
+        let mut f = signed.by_index(i)?;
+        if !names.insert(f.name().to_owned()) || excluded.iter().any(|p| f.name().starts_with(p)) {
+            bail!("duplicate_signed_entry");
+        }
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            verified_bytes = verified_bytes.saturating_add(n as u64);
+            if total_bytes > 0 {
+                let step = verified_bytes.saturating_mul(30) / total_bytes;
+                if step > last_step {
+                    last_step = step;
+                    on_progress((verified_bytes as f64 / total_bytes as f64).min(0.92));
+                }
+            }
+        }
+    }
+    for name in &snapshot.expected_names {
+        if !names.contains(name) {
+            bail!("protected_resource_changed");
+        }
+    }
+    for (name, expected_size, expected_crc) in &snapshot.protected_resources {
+        let out = signed.by_name(name)?;
+        if out.size() != *expected_size || out.crc32() != *expected_crc {
+            bail!("protected_resource_changed");
+        }
+    }
+    for (name, expected_keys) in &snapshot.protected_info {
+        let mut new_file = signed.by_name(name)?;
+        if new_file.size() > 8 * 1024 * 1024 {
+            bail!("info_plist_too_large");
+        }
+        let mut new_bytes = Vec::new();
+        new_file.read_to_end(&mut new_bytes)?;
+        let new = plist::Value::from_reader(io::Cursor::new(new_bytes))?;
+        for (key, old_val) in expected_keys {
+            if old_val.as_ref() != new.as_dictionary().and_then(|d| d.get(*key)) {
+                bail!("protected_info_key_changed");
+            }
+        }
+    }
+    on_progress(1.0);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -297,16 +395,7 @@ pub(crate) fn verify_selected_resources_with_progress<F: FnMut(f64)>(
         {
             let mut magic = [0u8; 4];
             let n = f.read(&mut magic)?;
-            let macho = n == 4
-                && [
-                    [0xcf, 0xfa, 0xed, 0xfe],
-                    [0xce, 0xfa, 0xed, 0xfe],
-                    [0xca, 0xfe, 0xba, 0xbe],
-                    [0xca, 0xfe, 0xba, 0xbf],
-                    [0xfe, 0xed, 0xfa, 0xcf],
-                    [0xfe, 0xed, 0xfa, 0xce],
-                ]
-                .contains(&magic);
+            let macho = n == 4 && is_macho_magic(magic);
             if !macho {
                 let out = signed.by_name(f.name())?;
                 if out.size() != f.size() || out.crc32() != f.crc32() {
@@ -328,13 +417,7 @@ pub(crate) fn verify_selected_resources_with_progress<F: FnMut(f64)>(
             let mut new_bytes = Vec::new();
             new_file.read_to_end(&mut new_bytes)?;
             let new = plist::Value::from_reader(io::Cursor::new(new_bytes))?;
-            for key in [
-                "LSSupportsGameMode",
-                "CADisableMinimumFrameDurationOnPhone",
-                "CFBundleVersion",
-                "CFBundleShortVersionString",
-                "CFBundleExecutable",
-            ] {
+            for key in PROTECTED_INFO_KEYS {
                 if old.as_dictionary().and_then(|d| d.get(key))
                     != new.as_dictionary().and_then(|d| d.get(key))
                 {
@@ -517,6 +600,11 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
             _ => None,
         };
         if let Some(label) = label {
+            if report.iter_reports().any(|n| {
+                n.downcast_current_context::<&str>().copied() == Some("signed_partial_missing")
+            }) {
+                return "打包后的临时 IPA 文件丢失，可能被系统安全软件误报隔离；请检查隔离区或将程序目录加入信任后重试。原始 IPA 保留。".into();
+            }
             let diagnostic = local_code.as_deref().unwrap_or("LOCAL/validation");
             return format!("{label}。诊断：{diagnostic}。原始 IPA 保留。");
         }

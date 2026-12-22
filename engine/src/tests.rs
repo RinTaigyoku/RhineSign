@@ -384,6 +384,25 @@ mod tests {
         assert_eq!(upper, b"UPPER-ICON-1782");
         assert_eq!(lower, b"lower-icon-180427");
 
+        // Verify snapshot validation still succeeds even if the source IPA is moved/deleted mid-signing.
+        let snap_dir = work.join("snap");
+        fs::create_dir(&snap_dir).unwrap();
+        let snap_plan = archive::Plan::inspect(&ipa).unwrap();
+        let snap_excluded = snap_plan.omitted(false);
+        let (_, snapshot) = snap_plan.extract_with_progress(&snap_dir, false, |_| {}).unwrap();
+        fs::remove_file(&ipa).unwrap();
+        verify_selected_resources_snapshot(&snapshot, &out, &snap_excluded, |_| {}).unwrap();
+        let missing_err: Report = verify_selected_resources_snapshot(
+            &snapshot,
+            &work.join("gone.ipa.partial"),
+            &snap_excluded,
+            |_| {},
+        )
+        .context("archive_verify_failed")
+        .unwrap_err()
+        .into();
+        assert!(safe_error(&missing_err).contains("安全软件"), "{}", safe_error(&missing_err));
+
         // Ensure a stray lowercase info.plist before Info.plist cannot shadow structural metadata.
         let bad_ipa = work.join("shadow-info.ipa");
         {
