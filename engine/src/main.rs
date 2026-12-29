@@ -121,9 +121,105 @@ fn prepare_ids(app: &mut Application, old: &str, bundle: &str) -> Result<Vec<Str
     app.bundle.write_info()?;
     Ok(ids)
 }
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 static TWO_FACTOR_ENTERED: AtomicBool = AtomicBool::new(false);
+
+const ANISETTE_SERVERS: &[&str] = &[
+    "https://ani.iloader.app",
+    "https://new.ani.sidestore.io",
+    "https://ani.sidestore.io",
+    "https://ani.stikstore.app",
+    "https://ani.sidestore.app",
+];
+
+#[derive(Clone, Default)]
+struct AnisetteMemoryBridge {
+    state: Arc<Mutex<Option<String>>>,
+}
+
+impl AnisetteMemoryBridge {
+    fn with_cached(value: Option<String>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(value)),
+        }
+    }
+    fn snapshot(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+impl SideloadingStorage for AnisetteMemoryBridge {
+    fn store(&self, key: &str, value: &str) -> Result<(), Report> {
+        if key == isideload::anisette::remote_v3::ANISETTE_STATE_KEY {
+            *self.state.lock().unwrap_or_else(|p| p.into_inner()) = Some(value.to_owned());
+        }
+        Ok(())
+    }
+    fn retrieve(&self, key: &str) -> Result<Option<String>, Report> {
+        if key == isideload::anisette::remote_v3::ANISETTE_STATE_KEY {
+            return Ok(self.snapshot());
+        }
+        Ok(None)
+    }
+    fn delete(&self, key: &str) -> Result<(), Report> {
+        if key == isideload::anisette::remote_v3::ANISETTE_STATE_KEY {
+            *self.state.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        Ok(())
+    }
+}
+
+const ANISETTE_CACHE_VERSION: u64 = 2;
+const DEFAULT_MAC_SERIAL: &str = "C02000000000";
+
+fn parse_anisette_cache(raw: &str) -> Option<(String, String)> {
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    if parsed.get("v").and_then(Value::as_u64) != Some(ANISETTE_CACHE_VERSION) {
+        return None;
+    }
+    let url = parsed.get("url").and_then(Value::as_str)?;
+    let state = parsed.get("state").and_then(Value::as_str)?;
+    if ANISETTE_SERVERS.contains(&url) && !state.is_empty() && state.len() <= 24576 {
+        Some((url.to_owned(), state.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn load_anisette_cache() -> Option<(String, String)> {
+    let r = ask("storage", json!({"op":"retrieve","key":"anisette_cache"})).ok()?;
+    if r.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let raw = r.get("value").and_then(Value::as_str)?;
+    let parsed = parse_anisette_cache(raw);
+    if parsed.is_none() {
+        clear_anisette_cache();
+    }
+    parsed
+}
+
+fn save_anisette_cache(url: &str, state: &str) {
+    if !ANISETTE_SERVERS.contains(&url) || state.is_empty() || state.len() > 24576 {
+        return;
+    }
+    let payload = json!({"v": ANISETTE_CACHE_VERSION, "url": url, "state": state}).to_string();
+    let _ = ask(
+        "storage",
+        json!({"op":"store","key":"anisette_cache","value":payload}),
+    );
+}
+
+fn clear_anisette_cache() {
+    let _ = ask("storage", json!({"op":"delete","key":"anisette_cache"}));
+}
 
 async fn two_factor(p: TwoFactorCallbackParams) -> Result<TwoFactorCallbackResponse, Report> {
     TWO_FACTOR_ENTERED.store(true, Ordering::SeqCst);
@@ -132,48 +228,105 @@ async fn two_factor(p: TwoFactorCallbackParams) -> Result<TwoFactorCallbackRespo
         .iter()
         .map(|n| json!({"id":n.id,"tail":n.last_two_digits}))
         .collect();
-    let answer = ask("code", json!({"sms":p.sms,"numbers":numbers}))?;
+    let answer = ask(
+        "code",
+        json!({"sms":p.sms,"numbers":numbers,"retry":p.last_error.is_some()}),
+    )?;
     parse_code(answer.get("value").and_then(Value::as_str).unwrap_or("q"))
         .ok_or_else(|| report!("invalid_code").into())
 }
 
 async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, Report> {
-    const MAX_ATTEMPTS: usize = 3;
-    const FALLBACK_ANISETTE_URL: &str = "https://ani.sidestore.io";
+    const MAX_ATTEMPTS: usize = 10;
+    const MAX_TRANSIENT_RETRIES: usize = 2;
     TWO_FACTOR_ENTERED.store(false, Ordering::SeqCst);
-    let mut use_fallback_anisette = false;
-    for attempt in 1..=MAX_ATTEMPTS {
-        let mut builder = AppleAccount::builder(email).err_429_retries(Some(8));
-        if use_fallback_anisette
-            && let Ok(provider) = RemoteV3AnisetteProvider::default()
-        {
-            builder = builder.anisette_provider(provider.set_url(FALLBACK_ANISETTE_URL));
+    let cached = load_anisette_cache();
+    let mut plan: Vec<(&str, Option<String>)> = Vec::with_capacity(MAX_ATTEMPTS);
+    let mut start_idx = 0usize;
+    if let Some((cached_url, cached_state)) = cached {
+        if let Some(pos) = ANISETTE_SERVERS.iter().position(|&u| u == cached_url) {
+            plan.push((ANISETTE_SERVERS[pos], Some(cached_state)));
+            start_idx = (pos + 1) % ANISETTE_SERVERS.len();
         }
+    }
+    let mut offset = 0usize;
+    while plan.len() < MAX_ATTEMPTS {
+        let idx = (start_idx + offset) % ANISETTE_SERVERS.len();
+        plan.push((ANISETTE_SERVERS[idx], None));
+        offset += 1;
+    }
+
+    let mut cache_cleared = false;
+    let mut transient_retries = 0usize;
+    for (i, (url, cached_state)) in plan.iter().enumerate() {
+        let attempt = i + 1;
+        let used_cached = cached_state.is_some();
+        let bridge = AnisetteMemoryBridge::with_cached(cached_state.clone());
+        let provider = RemoteV3AnisetteProvider::new(
+            url,
+            Box::new(bridge.clone()),
+            DEFAULT_MAC_SERIAL.to_owned(),
+        )?;
+        let builder = AppleAccount::builder(email)
+            .err_429_retries(Some(8))
+            .anisette_provider(provider);
+
         match builder.login(password, two_factor).await {
-            Ok(account) => return Ok(account),
-            Err(err)
-                if attempt < MAX_ATTEMPTS
-                    && !TWO_FACTOR_ENTERED.load(Ordering::SeqCst)
-                    && is_anisette_error(&err)
-                    && !use_fallback_anisette =>
-            {
-                use_fallback_anisette = true;
-                stage("主认证辅助服务连接波动，正在切换备用节点重试");
-                tokio::time::sleep(Duration::from_millis(1200)).await;
-            }
-            Err(err)
-                if attempt < MAX_ATTEMPTS
-                    && !TWO_FACTOR_ENTERED.load(Ordering::SeqCst)
-                    && is_transient_auth_network_error(&err) =>
-            {
-                match attempt {
-                    1 => stage("连接 Apple 认证服务出现波动，正在自动重试（第 2/3 次）"),
-                    _ => stage("连接 Apple 认证服务出现波动，正在自动重试（第 3/3 次）"),
+            Ok(account) => {
+                if let Some(fresh_state) = bridge.snapshot() {
+                    save_anisette_cache(url, &fresh_state);
                 }
-                let delay_ms = if attempt == 1 { 2000 } else { 3500 };
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                return Ok(account);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                // If Apple already accepted the identity and moved into 2FA, keep the verified identity
+                // and never silently restart login.
+                if TWO_FACTOR_ENTERED.load(Ordering::SeqCst) {
+                    if let Some(fresh_state) = bridge.snapshot() {
+                        save_anisette_cache(url, &fresh_state);
+                    }
+                    return Err(err);
+                }
+                if used_cached
+                    && !cache_cleared
+                    && (is_anisette_identity_rejected(&err)
+                        || is_anisette_error(&err)
+                        || is_auth_20970_error(&err))
+                {
+                    clear_anisette_cache();
+                    cache_cleared = true;
+                }
+                if attempt >= MAX_ATTEMPTS {
+                    return Err(err);
+                }
+                if is_anisette_identity_rejected(&err)
+                    || (used_cached && is_auth_20970_error(&err))
+                {
+                    if used_cached {
+                        stage("已缓存认证身份失效，正在切换节点重新生成身份重试");
+                    } else if is_auth_29004_error(&err) {
+                        stage("Apple 拒绝当前认证身份（-29004），正在切换节点重新生成身份重试");
+                    } else {
+                        stage("Apple 认证服务临时返回异常，正在切换节点重新生成身份重试");
+                    }
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                } else if is_anisette_error(&err) {
+                    stage("主认证辅助服务连接波动，正在切换备用节点重试");
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                } else if is_transient_auth_network_error(&err)
+                    && transient_retries < MAX_TRANSIENT_RETRIES
+                {
+                    transient_retries += 1;
+                    match transient_retries {
+                        1 => stage("连接 Apple 认证服务出现波动，正在自动重试（第 2/3 次）"),
+                        _ => stage("连接 Apple 认证服务出现波动，正在自动重试（第 3/3 次）"),
+                    }
+                    let delay_ms = if transient_retries == 1 { 1500 } else { 2500 };
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                } else {
+                    return Err(err);
+                }
+            }
         }
     }
     unreachable!()
@@ -325,10 +478,10 @@ async fn run(c: &mut Config) -> Result<(), Report> {
     let (mut app, snapshot) = plan
         .extract_with_progress(&std::env::temp_dir(), omit, |p| progress(5.0 + p * 20.0))
         .context("archive_extract_failed")?;
-    stage("Apple ID 登录 / 获取 Session（最多 180 秒）");
+    stage("Apple ID 登录 / 获取 Session（最多 240 秒）");
     progress(28.0);
     let mut account = tokio::time::timeout(
-        Duration::from_secs(180),
+        Duration::from_secs(240),
         login_with_retry(&c.email, &c.password),
     )
     .await
@@ -562,7 +715,22 @@ async fn run(c: &mut Config) -> Result<(), Report> {
         if output.exists() {
             bail!("output_exists");
         }
-        fs::rename(&partial, &output).context("archive_save_failed")?;
+        if let Err(err) = fs::rename(&partial, &output) {
+            if err.kind() == io::ErrorKind::CrossesDevices || err.raw_os_error() == Some(17) {
+                let mut src = fs::File::open(&partial).context("archive_save_failed")?;
+                let mut dst = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&output)
+                    .context("archive_save_failed")?;
+                io::copy(&mut src, &mut dst).context("archive_save_failed")?;
+                dst.sync_all().context("archive_save_failed")?;
+                drop(src);
+                let _ = fs::remove_file(&partial);
+            } else {
+                return Err(err).context("archive_save_failed")?;
+            }
+        }
         Ok(())
     })();
     if packed.is_err() {

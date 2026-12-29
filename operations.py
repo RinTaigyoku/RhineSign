@@ -629,7 +629,10 @@ class Operations:
                         and raw_msg.startswith((
                             '无法连接 Apple 认证服务（GrandSlam',
                             'Apple 认证服务返回 HTTP 错误',
+                            'Apple 认证服务限流（HTTP 429）',
                             'Apple 认证服务持续返回 HTTP 503',
+                            'Apple 拒绝了当前认证环境身份（-29004）',
+                            'Apple 认证服务临时返回异常（-332000）',
                         ))
                         and has_system_proxy()
                     ):

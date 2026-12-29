@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn fixed_failure_categories() {
         let e: Report = report!("auth_timeout").into();
-        assert!(safe_error(&e).contains("180"));
+        assert!(safe_error(&e).contains("240"));
         let e: Report = report!("Failed to get anisette client info").into();
         assert!(safe_error(&e).contains("辅助服务"));
     }
@@ -501,6 +501,26 @@ mod tests {
         let auth_bad: Report =
             report!(SideloadError::AuthWithMessage(-20101, "bad password".into())).into();
         assert!(!is_transient_auth_network_error(&auth_bad));
+        assert!(!is_anisette_identity_rejected(&auth_bad));
+
+        let auth_29004: Report =
+            report!(SideloadError::AuthWithMessage(-29004, "environment mismatch".into())).into();
+        assert!(is_anisette_identity_rejected(&auth_29004));
+        assert!(safe_error(&auth_29004).contains("-29004"));
+        assert!(safe_error(&auth_29004).contains("系统时间"));
+
+        let auth_22410: Report =
+            report!(SideloadError::AuthWithMessage(-22410, "stale state".into())).into();
+        assert!(is_anisette_identity_rejected(&auth_22410));
+        assert!(safe_error(&auth_22410).contains("-22410"));
+
+        let twofa_rejected: Report =
+            report!("Trusted device 2FA rejected (-20209): blocked").into();
+        assert!(safe_error(&twofa_rejected).contains("受信任设备双重认证"));
+        assert!(!safe_error(&twofa_rejected).contains("-20209"));
+
+        let ws_closed: Report = report!("Provisioning socket closed unexpectedly").into();
+        assert!(is_anisette_error(&ws_closed));
 
         let ag_err: Report = report!("secret-group-body")
             .context("Failed to assign developer app group")
@@ -739,5 +759,54 @@ mod tests {
         verify_resources(&work.join("before_opts.ipa"), &work.join("after_opts.ipa")).unwrap();
 
         fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn anisette_cache_version_and_retry_classification() {
+        // Legacy unversioned or wrong-version cache entries must be rejected.
+        assert!(parse_anisette_cache(r#"{"url":"https://ani.iloader.app","state":"abc"}"#).is_none());
+        assert!(
+            parse_anisette_cache(r#"{"v":1,"url":"https://ani.iloader.app","state":"abc"}"#)
+                .is_none()
+        );
+        assert_eq!(
+            parse_anisette_cache(r#"{"v":2,"url":"https://ani.iloader.app","state":"abc"}"#),
+            Some(("https://ani.iloader.app".to_owned(), "abc".to_owned()))
+        );
+        assert!(
+            parse_anisette_cache(r#"{"v":2,"url":"https://evil.example","state":"abc"}"#).is_none()
+        );
+
+        let e_29004: Report =
+            report!(SideloadError::AuthWithMessage(-29004, "env".into())).into();
+        let e_22410: Report =
+            report!(SideloadError::AuthWithMessage(-22410, "stale".into())).into();
+        let e_332000: Report =
+            report!(SideloadError::AuthWithMessage(-332000, "transient".into())).into();
+        let e_20970: Report =
+            report!(SideloadError::AuthWithMessage(-20970, "bad".into())).into();
+
+        assert!(is_anisette_identity_rejected(&e_29004));
+        assert!(is_anisette_identity_rejected(&e_22410));
+        assert!(is_anisette_identity_rejected(&e_332000));
+        assert!(is_auth_29004_error(&e_29004));
+        assert!(!is_auth_29004_error(&e_332000));
+        // Fresh-identity -20970 must not spin in the 10-round retry loop to avoid account lockout.
+        assert!(!is_anisette_identity_rejected(&e_20970));
+        assert!(is_auth_20970_error(&e_20970));
+        assert!(!is_auth_20970_error(&e_29004));
+
+        // Corrupt source IPA (CRC mismatch -> InvalidData) reports clear Chinese message.
+        let corrupt: Report = report!(io::Error::new(io::ErrorKind::InvalidData, "Invalid checksum"))
+            .context("archive_extract_failed")
+            .into();
+        let corrupt_msg = safe_error(&corrupt);
+        assert!(corrupt_msg.contains("损坏文件"));
+        assert!(corrupt_msg.contains("原始 IPA 保留"));
+
+        // Transient -332000 gets a dedicated actionable message rather than generic code text.
+        let msg_332000 = safe_error(&e_332000);
+        assert!(msg_332000.contains("-332000"));
+        assert!(msg_332000.contains("临时返回异常"));
     }
 }

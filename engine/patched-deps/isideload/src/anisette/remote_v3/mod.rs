@@ -22,7 +22,9 @@ use crate::anisette::{
     AnisetteDataResponse,
     remote_v3::{state::AnisetteState, websocket::WsMessage},
 };
-use crate::auth::grandslam::GrandSlam;
+use crate::auth::grandslam::{
+    DEFAULT_MAC_SERIAL, GrandSlam, MODERN_CLIENT_INFO, MODERN_USER_AGENT,
+};
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 
@@ -69,16 +71,30 @@ impl RemoteV3AnisetteProvider {
     fn build_reqwest_client(
         websocket_proxy: Option<String>,
     ) -> Result<reqwest_middleware::ClientWithMiddleware, Report> {
+        let make_client = || {
+            #[cfg(not(feature = "wasm"))]
+            {
+                ClientBuilder::new()
+                    .pool_max_idle_per_host(0)
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .timeout(std::time::Duration::from_secs(18))
+                    .build()
+            }
+            #[cfg(feature = "wasm")]
+            {
+                ClientBuilder::new().build()
+            }
+        };
         if let Some(websocket_proxy) = websocket_proxy {
             use crate::auth::middleware::WasmProxyMiddleware;
 
-            let client = ClientBuilder::new().build()?;
+            let client = make_client()?;
 
             Ok(MwClientBuilder::new(client)
                 .with(WasmProxyMiddleware::new(websocket_proxy))
                 .build())
         } else {
-            let client = ClientBuilder::new().build()?;
+            let client = make_client()?;
 
             Ok(MwClientBuilder::new(client).build())
         }
@@ -88,7 +104,7 @@ impl RemoteV3AnisetteProvider {
         Self::new(
             DEFAULT_ANISETTE_V3_URL,
             Box::new(new_storage()),
-            "0".to_string(),
+            DEFAULT_MAC_SERIAL.to_string(),
         )
     }
 
@@ -119,27 +135,13 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         self.fetch_headers(Some(sim)).await
     }
 
-    // Can be hardcoded, but apple is changing things so much nowadays it makes more sense to just get it from the server
+    // Use the coherent modern macOS identity directly to avoid redundant /v3/client_info
+    // round-trips and prevent outdated or malformed server strings from breaking GrandSlam.
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
-        let info = self
-            .client
-            .get(format!("{}/v3/client_info", self.url))
-            .send()
-            .await
-            .context("Failed to request /v3/client_info from anisette server")?
-            .error_for_status()
-            .context("anisette server returned an error for /v3/client_info")?
-            .json::<AnisetteClientInfo>()
-            .await
-            .context("Failed to parse /v3/client_info response")?;
-
-        // let info = AnisetteClientInfo {
-        //     client_info:
-        //         "<Pixel 7> <Android;14;UQ1A.240205.002> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-        //             .to_string(),
-        //     user_agent: "akd/1.0 CFNetwork/808.1.4".to_string(),
-        // };
-        Ok(info)
+        Ok(AnisetteClientInfo {
+            client_info: MODERN_CLIENT_INFO.to_string(),
+            user_agent: MODERN_USER_AGENT.to_string(),
+        })
     }
 
     async fn provision(&mut self, gs: &Arc<GrandSlam>, force_reset: bool) -> Result<(), Report> {
@@ -302,7 +304,16 @@ impl RemoteV3AnisetteProvider {
         debug!("Connected to provisioning socket");
 
         loop {
-            let Some(msg) = ws.next().await else { continue };
+            #[cfg(not(feature = "wasm"))]
+            let next_msg = tokio::time::timeout(std::time::Duration::from_secs(20), ws.next())
+                .await
+                .map_err(|_| report!("Anisette provisioning timed out"))?;
+            #[cfg(feature = "wasm")]
+            let next_msg = ws.next().await;
+
+            let Some(msg) = next_msg else {
+                bail!("Provisioning socket closed unexpectedly");
+            };
             let msg = msg?;
 
             let text = match msg {

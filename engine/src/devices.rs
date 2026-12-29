@@ -244,6 +244,7 @@ async fn install(request: &Request) -> Result<(), Report> {
         let mut src = fs::File::open(&path)?;
         let total = src.metadata()?.len();
         let mut sent = 0u64;
+        let mut last_step = 0u64;
         let mut file = afc.open(&staging, AfcFopenMode::WrOnly).await?;
         let mut buffer = vec![0u8; 1024 * 1024];
         event("stage", json!({"name":"正在通过 USB 传输 IPA"}));
@@ -255,10 +256,14 @@ async fn install(request: &Request) -> Result<(), Report> {
                 }
                 file.write_entire(&buffer[..n]).await?;
                 sent += n as u64;
-                event(
-                    "progress",
-                    json!({"value":(sent as f64/total.max(1)as f64*70.0).min(70.0)}),
-                );
+                let step = sent.saturating_mul(140) / total.max(1);
+                if step > last_step || sent >= total {
+                    last_step = step;
+                    event(
+                        "progress",
+                        json!({"value":(sent as f64/total.max(1)as f64*70.0).min(70.0)}),
+                    );
+                }
             }
             if sent != total || src.metadata()?.len() != total {
                 bail!("install_source_changed");

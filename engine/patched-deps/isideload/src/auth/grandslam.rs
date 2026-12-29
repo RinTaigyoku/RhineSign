@@ -20,6 +20,14 @@ use crate::{SideloadError, anisette::AnisetteClientInfo, util::plist::PlistDataE
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
 const URL_BAG_CLIENT_INFO: &str =
     "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+// Anisette servers hand out a macOS 10.12 identity, which Apple increasingly refuses
+// during 2FA (returning SMS 403 or silent failure), while fake macOS 27.x strings
+// are disconnected at startMachineProvisioning. Present a real modern macOS written
+// with "Mac OS X;..." so both provisioning and GsService2/init succeed cleanly.
+pub(crate) const MODERN_CLIENT_INFO: &str =
+    "<MacBookPro18,3> <Mac OS X;15.6;24G84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+pub(crate) const MODERN_USER_AGENT: &str = "akd/1.0 CFNetwork/3826.500.131 Darwin/24.6.0";
+pub(crate) const DEFAULT_MAC_SERIAL: &str = "C02000000000";
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
@@ -350,13 +358,19 @@ impl GrandSlam {
             headers.insert("Content-Type", HeaderValue::from_static("application/json"));
             headers.insert("Accept", HeaderValue::from_static("application/json"));
         }
+        let _ = client_info;
         headers.insert(
             "X-Mme-Client-Info",
-            HeaderValue::from_str(&client_info.client_info)?,
+            HeaderValue::from_static(MODERN_CLIENT_INFO),
+        );
+        headers.insert("User-Agent", HeaderValue::from_static(MODERN_USER_AGENT));
+        headers.insert(
+            "X-Apple-Client-App-Name",
+            HeaderValue::from_static("Xcode"),
         );
         headers.insert(
-            "User-Agent",
-            HeaderValue::from_str(&client_info.user_agent)?,
+            "X-Apple-I-Client-Bundle-Id",
+            HeaderValue::from_static("com.apple.dt.Xcode"),
         );
         headers.insert(
             "X-Xcode-Version",
@@ -365,6 +379,10 @@ impl GrandSlam {
         headers.insert(
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
+        );
+        headers.insert(
+            "X-Apple-I-SRL-NO",
+            HeaderValue::from_static(DEFAULT_MAC_SERIAL),
         );
         headers.insert(
             reqwest::header::CONNECTION,
@@ -430,5 +448,35 @@ impl GrandSlamErrorChecker for Dictionary {
         }
 
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod protocol_header_tests {
+    use super::*;
+
+    #[test]
+    fn base_headers_include_2026_12_grandslam_identity() {
+        let dummy = AnisetteClientInfo {
+            client_info: "ignored".into(),
+            user_agent: "ignored".into(),
+        };
+        let headers = GrandSlam::base_headers(&dummy, false).unwrap();
+        let client_info = headers["X-Mme-Client-Info"].to_str().unwrap();
+        assert!(client_info.contains("<Mac OS X;"));
+        assert!(!client_info.contains("<macOS;"));
+        assert_eq!(headers["X-Apple-Client-App-Name"].to_str().unwrap(), "Xcode");
+        assert_eq!(
+            headers["X-Apple-I-Client-Bundle-Id"].to_str().unwrap(),
+            "com.apple.dt.Xcode"
+        );
+        assert_eq!(
+            headers["X-Apple-App-Info"].to_str().unwrap(),
+            "com.apple.gs.xcode.auth"
+        );
+        assert_eq!(
+            headers["X-Apple-I-SRL-NO"].to_str().unwrap(),
+            DEFAULT_MAC_SERIAL
+        );
     }
 }

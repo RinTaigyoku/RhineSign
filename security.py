@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 from i18n import tr as _t
-VERSION = '3.1.1'
+VERSION = '3.1.2'
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, '_MEIPASS', BASE))
 
@@ -36,6 +36,37 @@ def protect_bytes(data, decrypt=False):
 
 def key_storage(data, base=BASE):
     key = data.get('key', '')
+    if key == 'anisette_cache':
+        path = base / '.rhinesign-anisette.dpapi'
+        temp = base / '.rhinesign-anisette.dpapi.tmp'
+        op = data.get('op')
+        if op == 'retrieve':
+            if not path.exists():
+                return {'ok': True, 'value': None}
+            if path.stat().st_size > 65536:
+                path.unlink(missing_ok=True)
+                return {'ok': True, 'value': None}
+            try:
+                return {'ok': True, 'value': protect_bytes(path.read_bytes(), True).decode('utf-8')}
+            except (OSError, ValueError, UnicodeError):
+                path.unlink(missing_ok=True)
+                return {'ok': True, 'value': None}
+        if op == 'store' and isinstance(data.get('value'), str) and len(data['value']) <= 32768:
+            encrypted = protect_bytes(data['value'].encode('utf-8'))
+            try:
+                with temp.open('wb') as handle:
+                    handle.write(encrypted)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
+            return {'ok': True}
+        if op == 'delete':
+            path.unlink(missing_ok=True)
+            temp.unlink(missing_ok=True)
+            return {'ok': True}
+        raise ValueError('Unsupported protected operation')
     if not re.fullmatch('[0-9a-f]{64}/key', key):
         raise ValueError('Unsupported protected key')
     folder = base / '.签名密钥'

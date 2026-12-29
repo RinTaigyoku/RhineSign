@@ -36,13 +36,14 @@ impl AppWebSocket {
             use tokio::time::{Duration, timeout};
 
             let (stream, _) = timeout(
-                Duration::from_secs(30),
+                Duration::from_secs(15),
                 tokio_tungstenite::connect_async(&target_url),
             )
-            .await?
-            .context(
-                "Timed out connecting to provisioning socket. Try a different anisette server.",
-            )?;
+            .await
+            .map_err(|_| {
+                report!("Timed out connecting to provisioning socket. Try a different anisette server.")
+            })?
+            .context("Failed to connect to provisioning socket")?;
             Ok(Self { inner: stream })
         }
         #[cfg(feature = "wasm")]

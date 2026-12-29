@@ -111,13 +111,28 @@ impl DeveloperSession {
         const MAX_DEV_RETRIES: u32 = 4;
         let mut attempt: u32 = 0;
         let text = loop {
-            let res = self
+            let sent = self
                 .client
                 .post(url)?
                 .body(payload.clone())
                 .headers(headers.clone())
                 .send()
-                .await?;
+                .await;
+            let res = match sent {
+                Ok(res) => res,
+                Err(err) if attempt < MAX_DEV_RETRIES => {
+                    let delay_ms = (1000u64 + u64::from(attempt) * 500u64).min(2500);
+                    attempt += 1;
+                    warn!(
+                        "Developer request transport error ({}), retrying in {}ms ({}/{})",
+                        err, delay_ms, attempt, MAX_DEV_RETRIES
+                    );
+                    #[cfg(not(feature = "wasm"))]
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                Err(err) => return Err(err).context("Developer request failed")?,
+            };
             let status = res.status();
             if matches!(
                 status,
@@ -127,7 +142,14 @@ impl DeveloperSession {
                     | reqwest::StatusCode::GATEWAY_TIMEOUT
             ) && attempt < MAX_DEV_RETRIES
             {
-                let delay_ms = (1000u64 + u64::from(attempt) * 500u64).min(2500);
+                let delay_ms = res
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&s| s > 0 && s <= 10)
+                    .map(|s| s * 1000)
+                    .unwrap_or_else(|| (1000u64 + u64::from(attempt) * 500u64).min(2500));
                 attempt += 1;
                 warn!(
                     "Developer request returned {}, retrying in {}ms ({}/{})",
@@ -137,12 +159,25 @@ impl DeveloperSession {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 continue;
             }
-            break res
+            let ok_res = res
                 .error_for_status()
-                .context("Developer request failed")?
-                .text()
-                .await
-                .context("Failed to read developer request response text")?;
+                .context("Developer request failed")?;
+            match ok_res.text().await {
+                Ok(text) => break text,
+                Err(err) if attempt < MAX_DEV_RETRIES => {
+                    let delay_ms = (1000u64 + u64::from(attempt) * 500u64).min(2500);
+                    attempt += 1;
+                    warn!(
+                        "Failed to read developer response ({}), retrying in {}ms ({}/{})",
+                        err, delay_ms, attempt, MAX_DEV_RETRIES
+                    );
+                    #[cfg(not(feature = "wasm"))]
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+                Err(err) => {
+                    return Err(err).context("Failed to read developer request response text")?;
+                }
+            }
         };
 
         let dict: Dictionary = plist::from_bytes(text.as_bytes())

@@ -271,4 +271,54 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(any('Increased Memory Limit' in line for line in root.logs))
         finally:root.close();app.processEvents()
 
+    @unittest.skipUnless(os.name=='nt','Windows DPAPI')
+    def test_anisette_cache_is_encrypted_updatable_and_deletable(self):
+        with tempfile.TemporaryDirectory()as folder:
+            base=Path(folder)
+            self.assertIsNone(security.key_storage({'op':'retrieve','key':'anisette_cache'},base)['value'])
+            payload1='{"url":"https://ani.iloader.app","state":"synthetic-b64-1"}'
+            security.key_storage({'op':'store','key':'anisette_cache','value':payload1},base)
+            raw=(base/'.rhinesign-anisette.dpapi').read_bytes()
+            self.assertNotIn(b'synthetic-b64-1',raw)
+            self.assertEqual(security.key_storage({'op':'retrieve','key':'anisette_cache'},base)['value'],payload1)
+            payload2='{"url":"https://new.ani.sidestore.io","state":"synthetic-b64-2"}'
+            security.key_storage({'op':'store','key':'anisette_cache','value':payload2},base)
+            self.assertEqual(security.key_storage({'op':'retrieve','key':'anisette_cache'},base)['value'],payload2)
+            security.key_storage({'op':'delete','key':'anisette_cache'},base)
+            self.assertIsNone(security.key_storage({'op':'retrieve','key':'anisette_cache'},base)['value'])
+            self.assertEqual(list(base.iterdir()),[])
+
+    def test_code_dialog_retry_prompt_and_429_route_fallback(self):
+        import window
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QLabel
+        app=window.create_application();root=window.RhineWindow(preview=True)
+        try:
+            root.code_dialog({'numbers':[],'retry':True})
+            labels=[w.text() for w in root.dialog.findChildren(QLabel)]
+            self.assertTrue(any('上一次验证码未通过或已过期' in x for x in labels))
+            root.dismiss_dialog()
+            with tempfile.TemporaryDirectory()as folder:
+                ipa=Path(folder)/'synthetic.ipa';ipa.write_bytes(b'synthetic')
+                root.email.set('user@example.invalid');root.password.set('synthetic-password')
+                root.udid.set('00008150-0000000000000000');root.ipa.set(str(ipa));root.direct_apple.set(True)
+                dummy=object();launches=[]
+                def fake_launch(command,config,direct_override=None):
+                    launches.append((command,direct_override))
+                    root.operation=command;root.child=dummy;root.running=True;root.finished=False;root.cancel_requested=False
+                    return True
+                root.launch=fake_launch
+                root.launch_signing('user@example.invalid','synthetic-password','00008150-0000000000000000',str(ipa),False)
+                with patch('operations.has_system_proxy',return_value=True), patch('operations.messagebox.showerror') as errbox:
+                    root.events.put({'type':'error','data':{'message':'Apple 认证服务限流（HTTP 429）；若开启了代理请切换节点或对 Apple 域名直连，稍后重试。'},'channel':'main','process':dummy})
+                    root.events.put({'type':'exit','data':1,'channel':'main','process':dummy})
+                    root.poll();app.processEvents()
+                    errbox.assert_not_called()
+                    self.assertEqual(launches,[('--gui',None),('--gui',False)])
+                    self.assertTrue(root._sign_fallback_used)
+                    root.events.put({'type':'exit','data':0,'channel':'main','process':dummy})
+                    root.poll();app.processEvents()
+        finally:
+            root.running=False;root.child=None;root.close();app.processEvents()
+
 if __name__=='__main__':unittest.main()

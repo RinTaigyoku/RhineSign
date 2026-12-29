@@ -383,14 +383,32 @@ impl AppleAccount {
             .grandslam_client
             .get_url("trustedDeviceSecondaryAuth")?;
 
-        self.grandslam_client
+        let res_body = self
+            .grandslam_client
             .get(&request_code_url)?
             .headers(self.build_2fa_headers(&anisette_data).await?)
             .send()
             .await
             .context("Failed to request trusted device 2fa")?
             .error_for_status()
-            .context("Trusted device 2FA request failed")?;
+            .context("Trusted device 2FA request failed")?
+            .text()
+            .await
+            .context("Failed to read trusted device 2FA response")?;
+
+        if let Some(start) = res_body.find("id=\"service_errors\"")
+            && let Some(rel_open) = res_body[start..].find('>')
+            && let Some(rel_close) = res_body[start + rel_open + 1..].find("</script>")
+        {
+            let raw = res_body[start + rel_open + 1..start + rel_open + 1 + rel_close].trim();
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw)
+                && let Some(e) = v.get("serviceErrors").and_then(|s| s.get(0))
+            {
+                let code = e.get("code").and_then(|c| c.as_str()).unwrap_or("");
+                let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("2FA rejected");
+                bail!("Trusted device 2FA rejected ({code}): {msg}");
+            }
+        }
 
         info!("Trusted device 2FA request sent");
 
@@ -758,7 +776,7 @@ impl AppleAccount {
         let gs_service_url = self.grandslam_client.get_url("gsService")?;
         debug!("GrandSlam service URL: {}", gs_service_url);
 
-        let cpd = anisette_data.get_client_provided_data();
+        let mut cpd = anisette_data.get_client_provided_data();
 
         let srp_client = srp::Client::<G2048, Sha256>::new_with_options(false);
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
@@ -775,9 +793,10 @@ impl AppleAccount {
                 .resync(&sim)
                 .await
                 .context("Anisette resync failed")?;
-            let fresh_cpd = fresh_anisette.get_client_provided_data();
+            // Keep both the resynced init request and the subsequent SRP complete proof aligned.
+            cpd = fresh_anisette.get_client_provided_data();
             raw_response = self
-                .send_init_request(&gs_service_url, &fresh_cpd, &a_pub)
+                .send_init_request(&gs_service_url, &cpd, &a_pub)
                 .await
                 .context("Failed to send resynced init request")?;
         }

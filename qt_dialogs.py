@@ -17,7 +17,8 @@ class AuthDialogs:
     def answer(self,value):self.send(value);self.dismiss_dialog()
     def code_dialog(self,data):
         d,box=self.new_dialog(t('Apple 双重认证'),lambda:self.answer({'value':'q'}))
-        label=QLabel(t('请输入手机收到的六位验证码。\n验证码仅提交给 Apple，不保存。'));label.setWordWrap(True);box.addWidget(label)
+        prompt=t('上一次验证码未通过或已过期，请输入最新六位验证码。') if data.get('retry') else t('请输入手机收到的六位验证码。\n验证码仅提交给 Apple，不保存。')
+        label=QLabel(prompt);label.setWordWrap(True);box.addWidget(label)
         entry=Entry();add_visibility_toggle(entry,code=True);entry.setMaxLength(6);entry.setPlaceholderText('000000');box.addWidget(entry);d.finished.connect(entry.clear)
         def submit():
             value=entry.text().strip()

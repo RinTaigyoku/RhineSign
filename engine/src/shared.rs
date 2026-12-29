@@ -430,6 +430,31 @@ pub(crate) fn verify_selected_resources_with_progress<F: FnMut(f64)>(
     Ok(())
 }
 
+pub(crate) fn is_anisette_identity_rejected(report: &Report) -> bool {
+    report.iter_reports().any(|n| {
+        n.downcast_current_context::<SideloadError>().is_some_and(|e| {
+            matches!(
+                e,
+                SideloadError::AuthWithMessage(-29004 | -22410 | -332000, _)
+            )
+        })
+    })
+}
+
+pub(crate) fn is_auth_29004_error(report: &Report) -> bool {
+    report.iter_reports().any(|n| {
+        n.downcast_current_context::<SideloadError>()
+            .is_some_and(|e| matches!(e, SideloadError::AuthWithMessage(-29004, _)))
+    })
+}
+
+pub(crate) fn is_auth_20970_error(report: &Report) -> bool {
+    report.iter_reports().any(|n| {
+        n.downcast_current_context::<SideloadError>()
+            .is_some_and(|e| matches!(e, SideloadError::AuthWithMessage(-20970, _)))
+    })
+}
+
 pub(crate) fn is_anisette_error(report: &Report) -> bool {
     report
         .iter_reports()
@@ -447,8 +472,14 @@ pub(crate) fn is_anisette_error(report: &Report) -> bool {
                     | "Failed to parse /v3/client_info response"
                     | "Failed to connect to provisioning socket"
                     | "Timed out connecting to provisioning socket. Try a different anisette server."
+                    | "Provisioning socket closed unexpectedly"
+                    | "Anisette provisioning timed out"
+                    | "Anisette provisioning failed: invalid identifier"
+                    | "Anisette provisioning failed: start provisioning error"
+                    | "Anisette provisioning failed: end provisioning error"
                     | "Failed to provision"
                     | "Failed to get anisette data for login"
+                    | "Failed to get anisette headers"
             )
         })
 }
@@ -567,8 +598,12 @@ pub(crate) fn safe_error(report: &Report) -> String {
 pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -> String {
     // Typed local failures are safe to classify without exposing paths or responses.
     let mut local_code = None;
+    let mut corrupt_archive_data = false;
     for node in report.iter_reports() {
         if let Some(e) = node.downcast_current_context::<io::Error>() {
+            if e.kind() == io::ErrorKind::InvalidData {
+                corrupt_archive_data = true;
+            }
             local_code = Some(format!(
                 "IO/{:?}/{}",
                 e.kind(),
@@ -578,14 +613,26 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
             ));
         }
         if let Some(e) = node.downcast_current_context::<zip::result::ZipError>() {
+            if matches!(
+                e,
+                zip::result::ZipError::InvalidArchive(_)
+                    | zip::result::ZipError::UnsupportedArchive(_)
+            ) {
+                corrupt_archive_data = true;
+            }
             local_code = Some(match e {
-                zip::result::ZipError::Io(e) => format!(
-                    "ZIP/IO/{:?}/{}",
-                    e.kind(),
-                    e.raw_os_error()
-                        .map(|x| x.to_string())
-                        .unwrap_or_else(|| "none".into())
-                ),
+                zip::result::ZipError::Io(e) => {
+                    if e.kind() == io::ErrorKind::InvalidData {
+                        corrupt_archive_data = true;
+                    }
+                    format!(
+                        "ZIP/IO/{:?}/{}",
+                        e.kind(),
+                        e.raw_os_error()
+                            .map(|x| x.to_string())
+                            .unwrap_or_else(|| "none".into())
+                    )
+                }
                 _ => format!("ZIP/{e}"),
             });
         }
@@ -600,6 +647,9 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
             _ => None,
         };
         if let Some(label) = label {
+            if context == Some("archive_extract_failed") && corrupt_archive_data {
+                return "所选 IPA 内部存在损坏文件（ZIP 校验和或压缩流异常），尚未登录 Apple；请重新下载或修复原 IPA 后重试。原始 IPA 保留。".into();
+            }
             if report.iter_reports().any(|n| {
                 n.downcast_current_context::<&str>().copied() == Some("signed_partial_missing")
             }) {
@@ -612,6 +662,9 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
     for node in report.iter_reports() {
         if let Some(err) = node.downcast_current_context::<SideloadError>() {
             match err {
+                SideloadError::AuthWithMessage(-29004, _) => return "Apple 拒绝了当前认证环境身份（-29004），已自动轮换多个 Anisette 节点重试仍未放行；请先同步 Windows 系统时间，或稍后再试／切换网络代理。".into(),
+                SideloadError::AuthWithMessage(-22410, _) => return "Apple 认证身份状态已失效（-22410）；请重新点击开始签名以刷新认证状态。".into(),
+                SideloadError::AuthWithMessage(-332000, _) => return "Apple 认证服务临时返回异常（-332000），已自动切换节点重试仍未恢复；请稍后再试或切换网络。".into(),
                 SideloadError::AuthWithMessage(code,_) => return format!("Apple 认证返回码：{code}。这不是一律代表密码错误。"),
                 SideloadError::DeveloperError(7460,_) => return "Apple 个人开发证书数量已达上限（7460）；未自动吊销任何证书。取消后不会继续替换。".into(),
                 SideloadError::DeveloperError(code,_) => return format!("Apple 开发服务返回码：{code}。未自动吊销任何证书。"),
@@ -648,6 +701,9 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
         if s.starts_with("Additional authentication required:") {
             return "Apple 账号需要额外安全验证，请先在苹果官网或受信任设备完成验证后再试。".into();
         }
+        if s.starts_with("Trusted device 2FA rejected") {
+            return "Apple 拒绝了本次受信任设备双重认证请求；请先在苹果官网或手机设置确认账号状态后重试。".into();
+        }
         let message = match s {
             "device_disconnected" => Some("所选 iPhone 已断开，请重新连接并刷新设备。"),
             "device_timeout" => Some("设备等待超时，请解锁手机并检查 USB 连接。"),
@@ -665,7 +721,7 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
                 Some("IPA 或目标设备信息无效，安装已停止。")
             }
             "install_source_changed" => Some("传输期间 IPA 文件发生变化，请重新选择文件。"),
-            "auth_timeout" => Some("Apple 登录等待超时（180 秒）；请检查网络及手机验证请求。"),
+            "auth_timeout" => Some("Apple 登录等待超时（240 秒）；请检查网络及手机验证请求。"),
             "nested_permissions_present"
             | "signature_missing_der"
             | "signature_bad_directory"

@@ -195,20 +195,56 @@ pub trait AppIdsApi {
             HeaderValue::from_static("application/vnd.api+json"),
         );
 
-        dev_session
+        let url = format!(
+            "https://developerservices2.apple.com/services/v1/bundleIds/{}",
+            app_id.app_id_id
+        );
+        let body = format!(
+            "{{\"data\":{{\"relationships\":{{\"bundleIdCapabilities\":{{\"data\":[{{\"relationships\":{{\"capability\":{{\"data\":{{\"id\":\"INCREASED_MEMORY_LIMIT\",\"type\":\"capabilities\"}}}}}},\"type\":\"bundleIdCapabilities\",\"attributes\":{{\"settings\":[],\"enabled\":true}}}}]}}}},\"id\":\"{}\",\"attributes\":{{\"hasExclusiveManagedCapabilities\":false,\"teamId\":\"{}\",\"bundleType\":\"bundle\",\"identifier\":\"{}\",\"seedId\":\"{}\",\"name\":\"{}\"}},\"type\":\"bundleIds\"}}}}",
+            app_id.app_id_id, team.team_id, app_id.identifier, team.team_id, app_id.name
+        );
+
+        const MAX_RETRIES: u32 = 3;
+        let mut attempt: u32 = 0;
+        loop {
+            let sent = dev_session
                 .get_grandslam_client()
-                .patch(&format!(
-                    "https://developerservices2.apple.com/services/v1/bundleIds/{}",
-                    app_id.app_id_id
-                ))?
-                .headers(headers)
-                .body(format!(
-                "{{\"data\":{{\"relationships\":{{\"bundleIdCapabilities\":{{\"data\":[{{\"relationships\":{{\"capability\":{{\"data\":{{\"id\":\"INCREASED_MEMORY_LIMIT\",\"type\":\"capabilities\"}}}}}},\"type\":\"bundleIdCapabilities\",\"attributes\":{{\"settings\":[],\"enabled\":true}}}}]}}}},\"id\":\"{}\",\"attributes\":{{\"hasExclusiveManagedCapabilities\":false,\"teamId\":\"{}\",\"bundleType\":\"bundle\",\"identifier\":\"{}\",\"seedId\":\"{}\",\"name\":\"{}\"}},\"type\":\"bundleIds\"}}}}",
-                app_id.app_id_id, team.team_id, app_id.identifier, team.team_id, app_id.name
-            ))
+                .patch(&url)?
+                .headers(headers.clone())
+                .body(body.clone())
                 .send()
-                .await.context("Failed to request increased memory entitlement")?
-                .error_for_status().context("Failed to add increased memory entitlement")?;
+                .await;
+            let res = match sent {
+                Ok(res) => res,
+                Err(err) if attempt < MAX_RETRIES => {
+                    let delay_ms = 1000u64 + u64::from(attempt) * 500u64;
+                    attempt += 1;
+                    #[cfg(not(feature = "wasm"))]
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    let _ = (err, delay_ms);
+                    continue;
+                }
+                Err(err) => return Err(err).context("Failed to request increased memory entitlement")?,
+            };
+            if matches!(
+                res.status(),
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+                    | reqwest::StatusCode::BAD_GATEWAY
+                    | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    | reqwest::StatusCode::GATEWAY_TIMEOUT
+            ) && attempt < MAX_RETRIES
+            {
+                let delay_ms = 1000u64 + u64::from(attempt) * 500u64;
+                attempt += 1;
+                #[cfg(not(feature = "wasm"))]
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let _ = delay_ms;
+                continue;
+            }
+            res.error_for_status()
+                .context("Failed to add increased memory entitlement")?;
+            break;
+        }
 
         Ok(())
     }
