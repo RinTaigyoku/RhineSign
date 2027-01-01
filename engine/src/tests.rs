@@ -763,18 +763,43 @@ mod tests {
 
     #[test]
     fn anisette_cache_version_and_retry_classification() {
-        // Legacy unversioned or wrong-version cache entries must be rejected.
+        // Legacy unversioned, v1, v2, or blacklisted-serial cache entries must be rejected.
         assert!(parse_anisette_cache(r#"{"url":"https://ani.iloader.app","state":"abc"}"#).is_none());
         assert!(
             parse_anisette_cache(r#"{"v":1,"url":"https://ani.iloader.app","state":"abc"}"#)
                 .is_none()
         );
-        assert_eq!(
-            parse_anisette_cache(r#"{"v":2,"url":"https://ani.iloader.app","state":"abc"}"#),
-            Some(("https://ani.iloader.app".to_owned(), "abc".to_owned()))
+        assert!(
+            parse_anisette_cache(r#"{"v":2,"url":"https://ani.iloader.app","state":"abc"}"#)
+                .is_none()
         );
         assert!(
-            parse_anisette_cache(r#"{"v":2,"url":"https://evil.example","state":"abc"}"#).is_none()
+            parse_anisette_cache(
+                r#"{"v":3,"url":"https://ani.iloader.app","state":"abc","serial":"C02000000000"}"#
+            )
+            .is_none()
+        );
+        assert!(
+            parse_anisette_cache(
+                r#"{"v":3,"url":"https://ani.iloader.app","state":"abc","serial":"0"}"#
+            )
+            .is_none()
+        );
+        assert_eq!(
+            parse_anisette_cache(
+                r#"{"v":3,"url":"https://mac-ani.jkcoxson.com","state":"abc","serial":"G8W7X2K9PQ"}"#
+            ),
+            Some((
+                "https://mac-ani.jkcoxson.com".to_owned(),
+                "abc".to_owned(),
+                "G8W7X2K9PQ".to_owned()
+            ))
+        );
+        assert!(
+            parse_anisette_cache(
+                r#"{"v":3,"url":"https://evil.example","state":"abc","serial":"G8W7X2K9PQ"}"#
+            )
+            .is_none()
         );
 
         let e_29004: Report =
@@ -795,6 +820,9 @@ mod tests {
         assert!(!is_anisette_identity_rejected(&e_20970));
         assert!(is_auth_20970_error(&e_20970));
         assert!(!is_auth_20970_error(&e_29004));
+        assert!(safe_error_with_tun(&e_20970, Some(false)).contains("-20970"));
+        assert!(safe_error_with_tun(&e_20970, Some(false)).contains("系统时间"));
+        assert!(safe_error_with_tun(&e_20970, Some(true)).contains("TUN"));
 
         // Corrupt source IPA (CRC mismatch -> InvalidData) reports clear Chinese message.
         let corrupt: Report = report!(io::Error::new(io::ErrorKind::InvalidData, "Invalid checksum"))

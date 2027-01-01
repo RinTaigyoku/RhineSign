@@ -15,6 +15,8 @@ use web_time::SystemTime;
 pub struct AnisetteClientInfo {
     pub client_info: String,
     pub user_agent: String,
+    #[serde(default = "crate::auth::grandslam::generate_mac_serial")]
+    pub serial_number: String,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,7 @@ pub struct AnisetteData {
     _device_description: String,
     device_unique_identifier: String,
     _local_user_id: String,
+    serial_number: String,
     generated_at: SystemTime,
 }
 
@@ -38,11 +41,7 @@ impl AnisetteData {
             //     "X-Apple-I-Client-Time".to_string(),
             //     dt.format("%+").to_string().replace("+00:00", "Z"),
             // ),
-            // ("X-Apple-I-SRL-NO".to_string(), serial),
-            // ("X-Apple-I-TimeZone".to_string(), "UTC".to_string()),
-            // ("X-Apple-Locale".to_string(), "en_US".to_string()),
-            // ("X-Apple-I-MD-RINFO".to_string(), self.routing_info.clone()),
-            // ("X-Apple-I-MD-LU".to_string(), self.local_user_id.clone()),
+            ("X-Apple-I-SRL-NO".to_string(), self.serial_number.clone()),
             (
                 "X-Mme-Device-Id".to_string(),
                 self.device_unique_identifier.clone(),

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 from i18n import tr as _t
-VERSION = '3.1.2'
+VERSION = '3.1.3'
 BASE = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, '_MEIPASS', BASE))
 

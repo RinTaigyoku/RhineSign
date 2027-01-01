@@ -665,6 +665,12 @@ pub(crate) fn safe_error_with_tun(report: &Report, tun_override: Option<bool>) -
                 SideloadError::AuthWithMessage(-29004, _) => return "Apple 拒绝了当前认证环境身份（-29004），已自动轮换多个 Anisette 节点重试仍未放行；请先同步 Windows 系统时间，或稍后再试／切换网络代理。".into(),
                 SideloadError::AuthWithMessage(-22410, _) => return "Apple 认证身份状态已失效（-22410）；请重新点击开始签名以刷新认证状态。".into(),
                 SideloadError::AuthWithMessage(-332000, _) => return "Apple 认证服务临时返回异常（-332000），已自动切换节点重试仍未恢复；请稍后再试或切换网络。".into(),
+                SideloadError::AuthWithMessage(-20970, _) => {
+                    if tun_override.unwrap_or_else(is_tun_fake_ip_active) {
+                        return "Apple 认证返回码：-20970（这不是一律代表密码错误）；检测到 VPN 虚拟网卡（TUN / Fake-IP）正在接管 Apple 域名，请关闭 VPN 的 TUN 模式（或切换节点）并核对账号密码与 Windows 系统时间后重试。".into();
+                    }
+                    return "Apple 认证返回码：-20970。这不是一律代表密码错误，请核对账号密码并同步 Windows 系统时间后重试。".into();
+                }
                 SideloadError::AuthWithMessage(code,_) => return format!("Apple 认证返回码：{code}。这不是一律代表密码错误。"),
                 SideloadError::DeveloperError(7460,_) => return "Apple 个人开发证书数量已达上限（7460）；未自动吊销任何证书。取消后不会继续替换。".into(),
                 SideloadError::DeveloperError(code,_) => return format!("Apple 开发服务返回码：{code}。未自动吊销任何证书。"),

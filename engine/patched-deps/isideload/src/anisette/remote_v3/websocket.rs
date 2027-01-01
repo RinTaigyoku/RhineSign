@@ -74,12 +74,20 @@ impl AppWebSocket {
     pub async fn next(&mut self) -> Option<Result<WsMessage, Report>> {
         #[cfg(not(feature = "wasm"))]
         {
-            let msg = self.inner.next().await?;
-            Some(msg.map_err(Into::into).map(|m| match m {
-                tokio_tungstenite::tungstenite::Message::Text(t) => WsMessage::Text(t.to_string()),
-                tokio_tungstenite::tungstenite::Message::Close(_) => WsMessage::Close,
-                _ => WsMessage::Close,
-            }))
+            while let Some(msg) = self.inner.next().await {
+                match msg {
+                    Ok(tokio_tungstenite::tungstenite::Message::Text(t)) => {
+                        return Some(Ok(WsMessage::Text(t.to_string())));
+                    }
+                    Ok(
+                        tokio_tungstenite::tungstenite::Message::Ping(_)
+                        | tokio_tungstenite::tungstenite::Message::Pong(_),
+                    ) => continue,
+                    Ok(_) => return Some(Ok(WsMessage::Close)),
+                    Err(e) => return Some(Err(e.into())),
+                }
+            }
+            None
         }
         #[cfg(feature = "wasm")]
         {

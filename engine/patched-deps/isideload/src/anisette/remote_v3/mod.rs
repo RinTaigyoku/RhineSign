@@ -23,7 +23,7 @@ use crate::anisette::{
     remote_v3::{state::AnisetteState, websocket::WsMessage},
 };
 use crate::auth::grandslam::{
-    DEFAULT_MAC_SERIAL, GrandSlam, MODERN_CLIENT_INFO, MODERN_USER_AGENT,
+    GrandSlam, MODERN_CLIENT_INFO, MODERN_USER_AGENT, generate_mac_serial, is_valid_mac_serial,
 };
 use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
@@ -52,6 +52,11 @@ impl RemoteV3AnisetteProvider {
         storage: Box<dyn SideloadingStorage>,
         serial_number: String,
     ) -> Result<Self, Report> {
+        let serial_number = if is_valid_mac_serial(&serial_number) {
+            serial_number
+        } else {
+            generate_mac_serial()
+        };
         Ok(Self {
             state: None,
             url: url.to_string(),
@@ -104,7 +109,7 @@ impl RemoteV3AnisetteProvider {
         Self::new(
             DEFAULT_ANISETTE_V3_URL,
             Box::new(new_storage()),
-            DEFAULT_MAC_SERIAL.to_string(),
+            generate_mac_serial(),
         )
     }
 
@@ -141,6 +146,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         Ok(AnisetteClientInfo {
             client_info: MODERN_CLIENT_INFO.to_string(),
             user_agent: MODERN_USER_AGENT.to_string(),
+            serial_number: self.serial_number.clone(),
         })
     }
 
@@ -196,6 +202,7 @@ impl RemoteV3AnisetteProvider {
                 _device_description: client_info.client_info.clone(),
                 device_unique_identifier: state.get_device_id(),
                 _local_user_id: hex::encode(state.get_md_lu()),
+                serial_number: self.serial_number.clone(),
                 generated_at: SystemTime::now(),
             })),
             AnisetteHeaders::GetHeadersError { message } => {

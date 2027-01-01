@@ -24,7 +24,7 @@
 | 完整个人签名权限 | 默认自动赋予App Groups应用组权限（主应用与扩展共享容器），可选开启大内存权限（Increased Memory Limit），并兼容LiveContainer钥匙串共享组 |
 | 常用IPA兼容选项 | 可选开启「文件」App文档访问（`UIFileSharingEnabled`）以及移除`UISupportedDevices`机型限制，不改动原IPA |
 | USB连接与安装 | 读取iPhone、带入UDID、安装已签名IPA，也可以签名完直接接着安装 |
-| 认证容错与代理兜底 | 默认直连Apple服务；单请求级HTTP/1.1无脏连接池，补齐2026年12月GrandSlam协议头解决`-20970`/`-29004`，支持5节点健康Anisette轮换、DPAPI身份缓存复用、开发接口瞬断重试与TUN虚拟网卡检测提示 |
+| 认证容错与代理兜底 | 默认直连Apple服务；单请求级HTTP/1.1无脏连接池，为每个Anisette身份动态生成独立10位Apple Silicon序列号解决2027年1月`-20970`与`-29004`，支持7节点健康Anisette轮换、DPAPI身份缓存复用、开发接口瞬断重试与TUN虚拟网卡检测提示 |
 | 可选记住账号 | 默认关闭；勾选后用Windows当前用户加密保存在本机，取消勾选就删掉 |
 | 证书额度处理 | 碰到7460时列出已有证书，由你自己选并二次确认，不会擅自撤销 |
 | 看得见的执行过程 | 默认展开运行详情，把认证、权限配置、签名、打包、校验、安装和网络故障分类写清楚 |
@@ -57,7 +57,7 @@
 
 从 [Releases](https://github.com/RinTaigyoku/RhineSign/releases) 下载 Windows x64 压缩包，完整解压后打开 `RhineSign.exe`。不要单独移动 EXE，旁边的 `_internal` 也要保留。
 
-**当前版本：3.1.2（`v3.1.2`，Windows桌面版）**，专项修复Apple 2026年12月下旬收紧风控引发的登录`-20970`与`-29004`报错：补齐`capp: Xcode`及完整GrandSlam客户端应用头、切换实测稳定的macOS 15.6标识，支持5节点健康Anisette v3池自动轮换与全新身份重签、带版本号的DPAPI加密身份复用、开发接口瞬断重试、resync `cpd`一致性、损坏IPA明确诊断，以及WebSocket断连死循环和超时修复。[3.1.2更新说明](docs/release-3.1.2.md) · [3.1.1更新说明](docs/release-3.1.1.md) · [3.1.0更新说明](docs/release-3.1.0.md)
+**当前版本：3.1.3（`v3.1.3`，Windows桌面版）**，紧急修复Apple在2027年1月1日拉黑全网侧载工具写死的`C02000000000`与`0`序列号引发的登录`-20970`报错：改为每个Anisette身份动态生成独立的10位Apple Silicon随机合法序列号并随v3缓存持久化绑定、补齐`cpd`与GrandSlam一致的`X-Apple-I-SRL-NO`与`Xcode 16.4`头、扩充至7节点Anisette v3池（新增`mac-ani.jkcoxson.com`与`ani3.stikstore.app`）、支持首次`-20970`换节点与设备标识重试一次、新增`-20970` TUN检测提示，并修复WebSocket Ping/Pong心跳帧被误判为断连的问题。[3.1.3更新说明](docs/release-3.1.3.md) · [3.1.2更新说明](docs/release-3.1.2.md) · [3.1.1更新说明](docs/release-3.1.1.md) · [3.1.0更新说明](docs/release-3.1.0.md)
 
 ## 怎么用
 
@@ -82,7 +82,7 @@
 
 **支持App Groups和大内存权限吗？** 支持。「个人签名」页默认勾选「赋予 App Groups 应用组权限」，会自动注册并绑定`group.<包名>.<TeamID>`；玩大型游戏、模拟器或重负载插件时，可以按需勾选「启用大内存权限（Increased Memory Limit）」。此外还提供「允许「文件」App 访问文档」和「移除机型限制（`UISupportedDevices`）」两个可选开关。
 
-**开着代理登录卡住、连接被重置或者报 -20970 / -29004 / 503 / 429？** 「设置与关于 → 网络设置」里默认勾选了「Apple 认证与开发服务直连（绕过本机系统代理）」，只在登录和签名时对`.apple.com`/`apple.com`生效。3.1.2补齐了Apple 2026年12月下旬新增的`capp: Xcode`与GrandSlam应用头校验（根治有效账号误报`-20970`与`-29004`），并加入5节点健康Anisette v3池自动轮换、全新身份重签（最多10轮）以及Windows DPAPI加密缓存复用（`.rhinesign-anisette.dpapi`，不含账号密码和会话）。如果仍然撞`-29004`，建议先在Windows设置里同步一下系统时间；如果本机开着VPN的TUN虚拟网卡模式，软件也会直接提示关掉TUN或切换节点。
+**开着代理登录卡住、连接被重置或者报 -20970 / -29004 / 503 / 429？** 「设置与关于 → 网络设置」里默认勾选了「Apple 认证与开发服务直连（绕过本机系统代理）」，只在登录和签名时对`.apple.com`/`apple.com`生效。3.1.3彻底去掉了已被Apple在2027年1月1日拉黑的写死序列号`C02000000000`，改为按每个Anisette身份独立生成10位Apple Silicon随机合法序列号并绑定存入Windows DPAPI加密缓存（`.rhinesign-anisette.dpapi` v3，不含账号密码和会话），同时支持7节点健康Anisette v3池自动轮换。如果仍然撞`-20970`或`-29004`，建议先在Windows设置里同步一下系统时间，并留意关闭VPN的TUN虚拟网卡模式（软件也会直接检测并提示）。
 
 **识别不到手机怎么办？** 先检查数据线、解锁和信任状态，再检查 Apple Mobile Device Service。只支持 USB，不会自动连接网络设备。
 
@@ -128,10 +128,10 @@ Download the Windows x64 archive from [Releases](https://github.com/RinTaigyoku/
 
 The Devices and Settings pages link to [Apple's official setup instructions](https://support.apple.com/en-us/118290) and the Apple Devices listing in Microsoft Store. Use the eye buttons to show or hide a password or verification code. The title bar's minimize button keeps the operation running in the Windows taskbar.
 
-**Version 3.1.2 (`v3.1.2`)** is the current Windows desktop release, fixing Apple's late-December 2026 `-20970` and `-29004` login rejections with `capp: Xcode`, full GrandSlam Xcode client headers, a coherent macOS 15.6 identity, automatic identity regeneration across a 5-server healthy Anisette v3 pool, versioned DPAPI-encrypted caching of Apple-accepted Anisette identities, developer API transport retries, resync `cpd` alignment, corrupt-IPA diagnostics, and WebSocket timeout/EOF fixes, alongside the full automated Rust, Python, offline extension matrix, and frozen UI verification suites. Apple account limits, expiry, signature verification, and Developer Mode still apply.
+**Version 3.1.3 (`v3.1.3`)** is the current Windows desktop release, fixing Apple's January 1, 2027 `-20970` login rejection caused by server-side blacklisting of hardcoded serial numbers (`C02000000000` / `0`). Each Anisette identity now generates and persists its own unique 10-character Apple Silicon serial number (v3 DPAPI cache, auto-invalidating legacy v2 caches), aligned across all GrandSlam/provisioning headers and `cpd` alongside a coherent `macOS 15.6` + `Xcode 16.4` identity, a 7-server Anisette v3 pool (adding `mac-ani.jkcoxson.com` and `ani3.stikstore.app`), bounded one-shot fresh `-20970` node+serial retry, TUN Fake-IP hints on `-20970`, and a WebSocket Ping/Pong keepalive fix. Apple account limits, expiry, signature verification, and Developer Mode still apply.
 
-Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app` (with automatic fallback across 5 healthy Anisette v3 servers). Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
+Remembering the Apple ID and password is off by default. If enabled, Windows encrypts them for the current user in `.rhinesign-account.dpapi`; unchecking removes them. Verification codes and login sessions are never saved. Authentication goes to Apple; helper data comes from `ani.iloader.app` (with automatic fallback across 7 healthy Anisette v3 servers). Private signing keys are also encrypted for the current Windows user. Do not share account caches, the private-key folder or pairing records. No telemetry or automatic certificate revocation.
 
-What is new in 3.1.2: complete fix for Apple's December 2026 `-20970` (valid accounts rejected at `GsService2/init`) and `-29004` ("possible environment mismatch") checks by sending `capp: Xcode` in `cpd` (without `X-Apple-I-MD-RINFO`), `X-Apple-Client-App-Name: Xcode`, `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode`, `X-Apple-I-SRL-NO: C02000000000`, and a coherent real macOS `Mac OS X;15.6` identity; automatic fresh identity rotation across 5 healthy Anisette v3 servers on `-29004` / `-22410` / `-332000` (up to 10 attempts); versioned DPAPI-encrypted local caching of Apple-accepted Anisette identities (`.rhinesign-anisette.dpapi`, no credentials or session tokens stored); transport and 429/5xx retries across developer portal and entitlement APIs; resync `cpd` alignment in `login_inner`; 2FA `serviceErrors` detection and retry prompt; clear diagnostics for corrupt source IPAs; throttled USB progress reporting and cross-volume save fallback; WebSocket EOF busy-loop and HTTP/frame timeout fixes in `RemoteV3AnisetteProvider`; and `-29004` / `-332000` / `429` auto route fallback. All previous 3.1.x / 3.0.x capabilities remain included.
+What is new in 3.1.3: fixes Apple's Jan 1, 2027 `-20970` rejection by replacing the blacklisted static `X-Apple-I-SRL-NO: C02000000000` with a unique per-identity randomized 10-character Apple Silicon serial number persisted in the v3 DPAPI Anisette cache and sent consistently in both HTTP headers and `cpd`; aligns `X-Xcode-Version` to `16.4 (16F6)` to match `Mac OS X;15.6`; expands the healthy Anisette v3 pool to 7 servers (`mac-ani.jkcoxson.com` and `ani3.stikstore.app` added); adds a bounded single fresh-identity retry on `-20970` plus TUN Fake-IP guidance; and fixes WebSocket `Ping`/`Pong` keepalive frames being misclassified as socket closure during Anisette provisioning. All previous 3.1.x / 3.0.x capabilities remain included.
 
 Build instructions are above. Source is MIT; dependencies retain their licenses. Corresponding source for the patched LGPL signing library is included in each release. This is an unofficial community project.

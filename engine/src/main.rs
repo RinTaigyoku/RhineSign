@@ -130,7 +130,9 @@ static TWO_FACTOR_ENTERED: AtomicBool = AtomicBool::new(false);
 
 const ANISETTE_SERVERS: &[&str] = &[
     "https://ani.iloader.app",
+    "https://mac-ani.jkcoxson.com",
     "https://new.ani.sidestore.io",
+    "https://ani3.stikstore.app",
     "https://ani.sidestore.io",
     "https://ani.stikstore.app",
     "https://ani.sidestore.app",
@@ -176,24 +178,28 @@ impl SideloadingStorage for AnisetteMemoryBridge {
     }
 }
 
-const ANISETTE_CACHE_VERSION: u64 = 2;
-const DEFAULT_MAC_SERIAL: &str = "C02000000000";
+const ANISETTE_CACHE_VERSION: u64 = 3;
 
-fn parse_anisette_cache(raw: &str) -> Option<(String, String)> {
+fn parse_anisette_cache(raw: &str) -> Option<(String, String, String)> {
     let parsed: Value = serde_json::from_str(raw).ok()?;
     if parsed.get("v").and_then(Value::as_u64) != Some(ANISETTE_CACHE_VERSION) {
         return None;
     }
     let url = parsed.get("url").and_then(Value::as_str)?;
     let state = parsed.get("state").and_then(Value::as_str)?;
-    if ANISETTE_SERVERS.contains(&url) && !state.is_empty() && state.len() <= 24576 {
-        Some((url.to_owned(), state.to_owned()))
+    let serial = parsed.get("serial").and_then(Value::as_str)?;
+    if ANISETTE_SERVERS.contains(&url)
+        && !state.is_empty()
+        && state.len() <= 24576
+        && isideload::auth::grandslam::is_valid_mac_serial(serial)
+    {
+        Some((url.to_owned(), state.to_owned(), serial.to_owned()))
     } else {
         None
     }
 }
 
-fn load_anisette_cache() -> Option<(String, String)> {
+fn load_anisette_cache() -> Option<(String, String, String)> {
     let r = ask("storage", json!({"op":"retrieve","key":"anisette_cache"})).ok()?;
     if r.get("ok").and_then(Value::as_bool) != Some(true) {
         return None;
@@ -206,11 +212,17 @@ fn load_anisette_cache() -> Option<(String, String)> {
     parsed
 }
 
-fn save_anisette_cache(url: &str, state: &str) {
-    if !ANISETTE_SERVERS.contains(&url) || state.is_empty() || state.len() > 24576 {
+fn save_anisette_cache(url: &str, state: &str, serial: &str) {
+    if !ANISETTE_SERVERS.contains(&url)
+        || state.is_empty()
+        || state.len() > 24576
+        || !isideload::auth::grandslam::is_valid_mac_serial(serial)
+    {
         return;
     }
-    let payload = json!({"v": ANISETTE_CACHE_VERSION, "url": url, "state": state}).to_string();
+    let payload =
+        json!({"v": ANISETTE_CACHE_VERSION, "url": url, "state": state, "serial": serial})
+            .to_string();
     let _ = ask(
         "storage",
         json!({"op":"store","key":"anisette_cache","value":payload}),
@@ -241,11 +253,11 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
     const MAX_TRANSIENT_RETRIES: usize = 2;
     TWO_FACTOR_ENTERED.store(false, Ordering::SeqCst);
     let cached = load_anisette_cache();
-    let mut plan: Vec<(&str, Option<String>)> = Vec::with_capacity(MAX_ATTEMPTS);
+    let mut plan: Vec<(&str, Option<(String, String)>)> = Vec::with_capacity(MAX_ATTEMPTS);
     let mut start_idx = 0usize;
-    if let Some((cached_url, cached_state)) = cached {
+    if let Some((cached_url, cached_state, cached_serial)) = cached {
         if let Some(pos) = ANISETTE_SERVERS.iter().position(|&u| u == cached_url) {
-            plan.push((ANISETTE_SERVERS[pos], Some(cached_state)));
+            plan.push((ANISETTE_SERVERS[pos], Some((cached_state, cached_serial))));
             start_idx = (pos + 1) % ANISETTE_SERVERS.len();
         }
     }
@@ -257,16 +269,18 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
     }
 
     let mut cache_cleared = false;
+    let mut fresh_20970_retried = false;
     let mut transient_retries = 0usize;
-    for (i, (url, cached_state)) in plan.iter().enumerate() {
+    for (i, (url, cached_entry)) in plan.iter().enumerate() {
         let attempt = i + 1;
-        let used_cached = cached_state.is_some();
-        let bridge = AnisetteMemoryBridge::with_cached(cached_state.clone());
-        let provider = RemoteV3AnisetteProvider::new(
-            url,
-            Box::new(bridge.clone()),
-            DEFAULT_MAC_SERIAL.to_owned(),
-        )?;
+        let used_cached = cached_entry.is_some();
+        let (cached_state, serial) = match cached_entry {
+            Some((st, srl)) => (Some(st.clone()), srl.clone()),
+            None => (None, isideload::auth::grandslam::generate_mac_serial()),
+        };
+        let bridge = AnisetteMemoryBridge::with_cached(cached_state);
+        let provider =
+            RemoteV3AnisetteProvider::new(url, Box::new(bridge.clone()), serial.clone())?;
         let builder = AppleAccount::builder(email)
             .err_429_retries(Some(8))
             .anisette_provider(provider);
@@ -274,7 +288,7 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
         match builder.login(password, two_factor).await {
             Ok(account) => {
                 if let Some(fresh_state) = bridge.snapshot() {
-                    save_anisette_cache(url, &fresh_state);
+                    save_anisette_cache(url, &fresh_state, &serial);
                 }
                 return Ok(account);
             }
@@ -283,7 +297,7 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
                 // and never silently restart login.
                 if TWO_FACTOR_ENTERED.load(Ordering::SeqCst) {
                     if let Some(fresh_state) = bridge.snapshot() {
-                        save_anisette_cache(url, &fresh_state);
+                        save_anisette_cache(url, &fresh_state, &serial);
                     }
                     return Err(err);
                 }
@@ -309,6 +323,11 @@ async fn login_with_retry(email: &str, password: &str) -> Result<AppleAccount, R
                     } else {
                         stage("Apple 认证服务临时返回异常，正在切换节点重新生成身份重试");
                     }
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                } else if is_auth_20970_error(&err) && !fresh_20970_retried {
+                    // Allow one bounded retry with a brand-new node and random serial, never looping.
+                    fresh_20970_retried = true;
+                    stage("Apple 认证返回 -20970，正在切换节点并更换设备标识重试一次");
                     tokio::time::sleep(Duration::from_millis(600)).await;
                 } else if is_anisette_error(&err) {
                     stage("主认证辅助服务连接波动，正在切换备用节点重试");

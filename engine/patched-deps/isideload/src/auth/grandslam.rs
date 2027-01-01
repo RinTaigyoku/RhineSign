@@ -2,6 +2,7 @@ use super::middleware::WasmProxyMiddleware;
 use plist::Dictionary;
 use plist_macro::plist_to_xml_string;
 use plist_macro::pretty_print_dictionary;
+use rand::Rng;
 #[cfg(not(feature = "wasm"))]
 use reqwest::Certificate;
 use reqwest::{
@@ -27,7 +28,44 @@ const URL_BAG_CLIENT_INFO: &str =
 pub(crate) const MODERN_CLIENT_INFO: &str =
     "<MacBookPro18,3> <Mac OS X;15.6;24G84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 pub(crate) const MODERN_USER_AGENT: &str = "akd/1.0 CFNetwork/3826.500.131 Darwin/24.6.0";
-pub(crate) const DEFAULT_MAC_SERIAL: &str = "C02000000000";
+pub(crate) const MODERN_XCODE_VERSION: &str = "16.4 (16F6)";
+
+// Official Apple Silicon randomized 10-character serial alphabet (omits A, B, E, I, O, U).
+const APPLE_SILICON_SERIAL_ALPHABET: &[u8] = b"0123456789CDFGHJKLMNPQRSTVWXYZ";
+
+pub fn is_valid_mac_serial(serial: &str) -> bool {
+    let bytes = serial.as_bytes();
+    if !(10..=12).contains(&bytes.len()) {
+        return false;
+    }
+    if serial == "C02000000000" || serial.ends_with("000000") {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let has_alpha = bytes.iter().any(u8::is_ascii_uppercase);
+    let has_digit = bytes.iter().any(u8::is_ascii_digit);
+    let all_same = bytes.iter().all(|&b| b == bytes[0]);
+    has_alpha && has_digit && !all_same
+}
+
+pub fn generate_mac_serial() -> String {
+    let mut rng = rand::thread_rng();
+    loop {
+        let mut out = String::with_capacity(10);
+        for _ in 0..10 {
+            let idx = rng.gen_range(0..APPLE_SILICON_SERIAL_ALPHABET.len());
+            out.push(APPLE_SILICON_SERIAL_ALPHABET[idx] as char);
+        }
+        if is_valid_mac_serial(&out) {
+            return out;
+        }
+    }
+}
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
@@ -358,7 +396,6 @@ impl GrandSlam {
             headers.insert("Content-Type", HeaderValue::from_static("application/json"));
             headers.insert("Accept", HeaderValue::from_static("application/json"));
         }
-        let _ = client_info;
         headers.insert(
             "X-Mme-Client-Info",
             HeaderValue::from_static(MODERN_CLIENT_INFO),
@@ -374,16 +411,18 @@ impl GrandSlam {
         );
         headers.insert(
             "X-Xcode-Version",
-            HeaderValue::from_static("27.0 (27A5218g)"),
+            HeaderValue::from_static(MODERN_XCODE_VERSION),
         );
         headers.insert(
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
         );
-        headers.insert(
-            "X-Apple-I-SRL-NO",
-            HeaderValue::from_static(DEFAULT_MAC_SERIAL),
-        );
+        let serial = if is_valid_mac_serial(&client_info.serial_number) {
+            client_info.serial_number.clone()
+        } else {
+            generate_mac_serial()
+        };
+        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_str(&serial)?);
         headers.insert(
             reqwest::header::CONNECTION,
             HeaderValue::from_static("close"),
@@ -456,10 +495,26 @@ mod protocol_header_tests {
     use super::*;
 
     #[test]
-    fn base_headers_include_2026_12_grandslam_identity() {
+    fn base_headers_include_2027_grandslam_identity_and_dynamic_serial() {
+        assert!(!is_valid_mac_serial(""));
+        assert!(!is_valid_mac_serial("0"));
+        assert!(!is_valid_mac_serial("C02000000000"));
+        assert!(!is_valid_mac_serial("C02100000000"));
+        assert!(!is_valid_mac_serial("0000000000"));
+        assert!(is_valid_mac_serial("G8W7X2K9PQ"));
+        assert!(is_valid_mac_serial("C02ZW1A2MD6R"));
+
+        let s1 = generate_mac_serial();
+        let s2 = generate_mac_serial();
+        assert!(is_valid_mac_serial(&s1));
+        assert!(is_valid_mac_serial(&s2));
+        assert_eq!(s1.len(), 10);
+        assert_ne!(s1, s2);
+
         let dummy = AnisetteClientInfo {
             client_info: "ignored".into(),
             user_agent: "ignored".into(),
+            serial_number: s1.clone(),
         };
         let headers = GrandSlam::base_headers(&dummy, false).unwrap();
         let client_info = headers["X-Mme-Client-Info"].to_str().unwrap();
@@ -471,12 +526,24 @@ mod protocol_header_tests {
             "com.apple.dt.Xcode"
         );
         assert_eq!(
+            headers["X-Xcode-Version"].to_str().unwrap(),
+            MODERN_XCODE_VERSION
+        );
+        assert_eq!(
             headers["X-Apple-App-Info"].to_str().unwrap(),
             "com.apple.gs.xcode.auth"
         );
-        assert_eq!(
-            headers["X-Apple-I-SRL-NO"].to_str().unwrap(),
-            DEFAULT_MAC_SERIAL
-        );
+        assert_eq!(headers["X-Apple-I-SRL-NO"].to_str().unwrap(), s1);
+
+        // Blacklisted static serials must be replaced automatically.
+        let blacklisted = AnisetteClientInfo {
+            client_info: "ignored".into(),
+            user_agent: "ignored".into(),
+            serial_number: "C02000000000".into(),
+        };
+        let headers2 = GrandSlam::base_headers(&blacklisted, false).unwrap();
+        let fallback_serial = headers2["X-Apple-I-SRL-NO"].to_str().unwrap();
+        assert!(is_valid_mac_serial(fallback_serial));
+        assert_ne!(fallback_serial, "C02000000000");
     }
 }
